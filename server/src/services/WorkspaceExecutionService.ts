@@ -294,12 +294,130 @@ export class WorkspaceExecutionService {
           executedAt: timestamp,
         };
 
+        this.auditService.record({
+          actor,
+          action: 'ACTION_EXECUTED_LIVE',
+          actionVi: `Tạo thư nháp thành công trên Gmail thật (ID: ${res.data.id})`,
+          entityType: 'ProposedAction',
+          entityId: action.id,
+          documentVersion: action.approvedVersion,
+          status: 'SUCCESS',
+          details: { draftId: res.data.id, mode: 'LIVE' },
+        });
+
         return {
           ok: true,
           actionId: action.id,
           executionMode: 'LIVE',
           message: `Real Gmail draft created successfully (ID: ${res.data.id}).`,
           messageVi: `Đã tạo thư nháp thật trên Gmail (ID: ${res.data.id}).`,
+          externalResourceId: res.data.id || '',
+          executedAt: timestamp,
+        };
+      }
+
+      if (action.actionType === 'SHEETS_RECORD') {
+        const sheets = google.sheets({ version: 'v4', auth: oauth2Client });
+        let spreadsheetId = action.payload.spreadsheetId;
+
+        // If no spreadsheetId is specified, create a new spreadsheet for audit logs
+        if (!spreadsheetId) {
+          const createRes = await sheets.spreadsheets.create({
+            requestBody: {
+              properties: {
+                title: action.payload.sheetName || 'SoiChi AI — Sổ đối soát chi tiêu',
+              },
+            },
+          });
+          spreadsheetId = createRes.data.spreadsheetId;
+        }
+
+        const appendRes = await sheets.spreadsheets.values.append({
+          spreadsheetId: spreadsheetId!,
+          range: 'Sheet1!A:I',
+          valueInputOption: 'USER_ENTERED',
+          requestBody: {
+            values: [action.payload.rowValues],
+          },
+        });
+
+        const updatedRange = appendRes.data.updates?.updatedRange || spreadsheetId;
+        action.executionStatus = 'SUCCESS';
+        action.executionResult = {
+          spreadsheetId,
+          updatedRange,
+          mode: 'LIVE',
+          executedAt: timestamp,
+        };
+
+        this.auditService.record({
+          actor,
+          action: 'ACTION_EXECUTED_LIVE',
+          actionVi: `Ghi dữ liệu thành công vào Google Sheet thật (${spreadsheetId})`,
+          entityType: 'ProposedAction',
+          entityId: action.id,
+          documentVersion: action.approvedVersion,
+          status: 'SUCCESS',
+          details: { spreadsheetId, updatedRange, mode: 'LIVE' },
+        });
+
+        return {
+          ok: true,
+          actionId: action.id,
+          executionMode: 'LIVE',
+          message: `Appended row to Google Sheet successfully (ID: ${spreadsheetId}).`,
+          messageVi: `Đã ghi dòng đối soát thành công vào Google Sheet thật (ID: ${spreadsheetId}).`,
+          externalResourceId: spreadsheetId || '',
+          executedAt: timestamp,
+        };
+      }
+
+      if (action.actionType === 'CALENDAR_REMINDER') {
+        const calendar = google.calendar({ version: 'v3', auth: oauth2Client });
+        const eventDate = action.payload.dueDate;
+
+        const res = await calendar.events.insert({
+          calendarId: 'primary',
+          requestBody: {
+            summary: action.payload.summary || 'Hạn thanh toán chi phí',
+            description: action.payload.description || '',
+            start: { date: eventDate },
+            end: { date: eventDate },
+            reminders: {
+              useDefault: false,
+              overrides: [
+                { method: 'popup', minutes: action.payload.reminderMinutesBefore || 1440 },
+                { method: 'email', minutes: action.payload.reminderMinutesBefore || 1440 },
+              ],
+            },
+          },
+        });
+
+        action.executionStatus = 'SUCCESS';
+        action.executionResult = {
+          eventId: res.data.id,
+          htmlLink: res.data.htmlLink,
+          mode: 'LIVE',
+          executedAt: timestamp,
+        };
+
+        this.auditService.record({
+          actor,
+          action: 'ACTION_EXECUTED_LIVE',
+          actionVi: `Lên lịch nhắc việc thành công trên Google Calendar thật (${res.data.id})`,
+          entityType: 'ProposedAction',
+          entityId: action.id,
+          documentVersion: action.approvedVersion,
+          status: 'SUCCESS',
+          details: { eventId: res.data.id, mode: 'LIVE' },
+        });
+
+        return {
+          ok: true,
+          actionId: action.id,
+          executionMode: 'LIVE',
+          message: `Scheduled reminder on Google Calendar successfully (Event ID: ${res.data.id}).`,
+          messageVi: `Đã lên lịch nhắc việc thành công trên Google Calendar thật (Mã sự kiện: ${res.data.id}).`,
           externalResourceId: res.data.id || '',
           executedAt: timestamp,
         };

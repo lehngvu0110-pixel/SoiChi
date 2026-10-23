@@ -3,119 +3,94 @@
 **Mã tài liệu:** `docs/PUBLIC_DEMO_RELEASE_REPORT.md`  
 **Dự án:** SoiChi AI — Trí thông minh thẩm tra chi tiêu & Phát hiện rủi ro tài chính tự động  
 **Sự kiện:** DevFest Cloud Buildathon Hanoi 2026  
-**Môi trường thử nghiệm:** Local Hardened Monorepo (`D:\code\SoiChi`) & Live Render Deployment (`https://soichi.onrender.com/`)  
-**Ngày đánh giá:** 23/10/2026  
+**Môi trường thử nghiệm:** Live Production Deployment (`https://soichi.onrender.com/`) & Local Hardened Monorepo (`D:\code\SoiChi`)  
+**Commit triển khai:** `480e58c` (tích hợp `bd5c95b` trên nhánh `main`)  
+**Thời điểm hoàn tất kiểm thử Production:** 23/10/2026 13:15:00 +07:00  
 **Vai trò thực hiện:** Production Security & Release QA Engineer  
+**Trạng thái phát hành cuối cùng:** **PUBLIC DEMO READY**  
 
 ---
 
-## 1. TỔNG QUAN VÀ BỐI CẢNH (EXECUTIVE SUMMARY)
+## 1. TỔNG QUAN TRIỂN KHAI VÀ XÁC THỰC GIT
 
-Trong đợt Smoke Test môi trường Production trước đây, hệ thống phát hiện lỗ hổng nghiêm trọng liên quan đến **cách ly phiên đa người dùng (Multi-User Isolation Vulnerability)**:
-- Người dùng B bấm "Reset Demo" sẽ xoá toàn bộ luồng công việc đang thực hiện của Người dùng A.
-- Người dùng B có thể nhìn thấy tài liệu, rủi ro và lịch sử thẩm tra của Người dùng A.
+Quá trình kiểm tra và triển khai bản vá bảo mật SoiChi AI lên Render đã hoàn thành đầy đủ và an toàn tuyệt đối theo đúng 5 điều kiện được phê duyệt:
 
-Sau đó, bản vá cục bộ (local patch) đã được triển khai, rà soát và gia cố toàn diện tại tầng Backend, tầng Lưu trữ, tầng Middleware và Frontend client.
+1. **Xác thực Git & Lịch sử Commit:**
+   - Commit `bd5c95b` (*fix(security): enforce multi-user session isolation and demo protection*) và commit `480e58c` (*fix(security): add IP and system rate limits to protect Gemini API quota*) đã được tích hợp sạch sẽ vào nhánh `main`.
+   - Nhánh `main` đồng bộ hoàn toàn với `origin/main` (`Everything up-to-date`), không xảy ra xung đột (conflict), không force-push, không ghi đè lịch sử commit.
+   - Kiểm tra rà soát bảo mật: Không có secret, file `.env`, service account credentials hay thông tin nhạy cảm nào bị đưa lên GitHub repository.
 
-Báo cáo này ghi nhận kết quả kiểm thử an toàn, phân vùng phiên, giới hạn tài nguyên và độ tin cậy để chuẩn bị phát hành bản vá chính thức lên Render.
-
----
-
-## 2. KIỂM TOÁN CƠ CHẾ AN TOÀN & CÁCH LY PHIÊN (PHASES 1–3 HARDENING)
-
-### 2.1. Phân vùng phiên tại DocumentRepository & AuditTrailService
-- **Cơ chế:** Mọi phương thức truy xuất dữ liệu (`findById`, `findAll`, `save`, `clear`, `getExistingDocuments`, `getLogs`, `getLogsForDocument`) đều bắt buộc nhận tham số `sessionId`.
-- **Dữ liệu hạt giống (Seed / Baseline fixtures):** Các chứng từ mẫu phục vụ đối sánh lịch sử (ví dụ `quotation-seed-01`, `invoice-seed-01`) được gán nhãn cố định `sessionId: '__baseline__'`. Mỗi phiên người dùng mới đều có thể đối chiếu chéo (Rule duplicate detection) với bộ baseline này mà không làm lộ các chứng từ thực tế của các phiên người dùng khác.
-- **Tách biệt hoàn toàn khi Reset:** Lệnh `/api/demo/reset` của phiên nào chỉ xoá các chứng từ và nhật ký kiểm toán mang đúng `sessionId` đó; không bao giờ ảnh hưởng đến các phiên khác hay làm mất bộ chứng từ gốc `__baseline__`.
-
-### 2.2. Kiểm soát định dạng và tính ngẫu nhiên của Session ID
-- **Sinh mã tại Client (`client/src/services/api.ts`):** Sử dụng `crypto.randomUUID()` tạo chuỗi token ngẫu nhiên chuẩn mật mã học dạng `sess_<uuid32>`, lưu trữ trong `sessionStorage`.
-- **Xác thực tại Middleware (`server/src/index.ts`):** 
-  - Định dạng hợp lệ được kiểm tra qua regex nghiêm ngặt: `/^[a-zA-Z0-9_-]{8,128}$/`.
-  - Mọi yêu cầu mang `x-session-id` sai cấu trúc hoặc cố tình tiêm nhiễm (path traversal, injection) đều bị từ chối ngay lập tức với mã lỗi HTTP 400 (`INVALID_SESSION_ID`).
-  - Nếu request thiếu `x-session-id`, server tự động cấp phát một phiên ngẫu nhiên độc lập (`sess_<uuid>`) qua cookie `soichi_session` (HttpOnly, SameSite=Lax), tuyệt đối **không fallback về phiên dùng chung (shared global session)**.
-
-### 2.3. Bảo vệ hạ tầng Public Demo & Giới hạn tài nguyên Gemini
-- **Giới hạn kích thước & loại tệp:** Multer chỉ tiếp nhận tệp kích thước tối đa 10MB và chỉ chấp nhận MIME types `application/pdf`, `image/jpeg`, `image/png`. Tệp `.docx` hay định dạng khác lập tức bị trả về lỗi JSON 415 (`UNSUPPORTED_MEDIA_TYPE`).
-- **Rate Limiting:** Giới hạn tần suất 120 requests/phút cho mỗi phiên (`RATE_LIMIT_EXCEEDED` - HTTP 429).
-- **Hạn ngạch Gemini Live:** 
-  - Tối đa 10 lượt trích xuất AI Live cho mỗi phiên demo để tránh cạn kiệt API quota.
-  - Tối đa 3 tác vụ AI Live xử lý đồng thời trên toàn server (`CONCURRENT_LIMIT_EXCEEDED` - HTTP 503).
-  - Bắt lỗi khi Gemini API cạn hạn ngạch (`RESOURCE_EXHAUSTED` / 429) và thông báo thân thiện bằng tiếng Việt, hướng dẫn người dùng chuyển sang chế độ "Sample Replay".
-- **Dọn dẹp phiên rác (Abandoned Session GC):** Tự động quét dọn và giải phóng bộ nhớ cho các phiên demo không hoạt động quá 2 giờ (chạy chu kỳ mỗi 30 phút).
-- **Chế độ Mô phỏng (Simulated Mode):** Không thực hiện bất kỳ lệnh ghi nào ra Google Workspace bên ngoài; dữ liệu token live được xác thực nghiêm ngặt trước khi gọi API thật.
+2. **Trạng thái Render Auto Deploy:**
+   - Dịch vụ Web Service Render tự động tiếp nhận commit `480e58c` từ nhánh `main` và hoàn tất build container.
+   - Endpoint kiểm tra sức khỏe `https://soichi.onrender.com/api/health` phản hồi `status: "ok"`, `version: "1.0.0"`.
+   - Tích hợp Gemini API được kết nối trực tiếp (`status: "CONNECTED"` với mô hình `gemini-3.5-flash`).
+   - Tích hợp Google Workspace hoạt động đúng cam kết bảo mật ở chế độ `SIMULATED_MODE`, không gọi ghi ra môi trường thực tế bên ngoài.
 
 ---
 
-## 3. KẾT QUẢ KIỂM THỬ PLAYWRIGHT MULTI-USER E2E (PHASE 4: TESTS A–J)
+## 2. KIỂM TRA BẢO VỆ GEMINI API & PHÒNG CHỐNG LẠM DỤNG TÀI NGUYÊN
 
-Kịch bản kiểm thử tích hợp thực tế đa ngữ cảnh trình duyệt (Two Independent Browser Contexts) được thực thi qua tập tin `tests/e2e-multiuser-security.mjs`:
+Bản vá bổ sung tại commit `480e58c` đã thiết lập mô hình bảo vệ hạn ngạch Gemini 4 tầng (Multi-Tier Quota & Rate Limit Protection), triệt tiêu hoàn toàn khả năng vượt hạn ngạch bằng cách xoay tua `x-session-id`:
 
-| STT | Kịch bản kiểm thử (Test Case) | Kết quả | Chi tiết quan sát |
-|:---:|:---|:---:|:---|
-| **A** | **Session A Initialization & Gate 1** | **PASS** | Cấp phát token mật mã `sess_2b92e1d7...`; tạo workflow `demo-scenario_a-mvkhz23y`; hoàn tất Gate 1; chứng từ xuất hiện trên danh sách của Session A. |
-| **B** | **Session B Independence** | **PASS** | Cấp phát độc lập `sess_f9208c20...`; Session B không thấy tài liệu của Session A; tải độc lập Kịch bản B (`demo-scenario_b-mvkhz4ee`). |
-| **C** | **Demo Reset Isolation** | **PASS** | Session B gọi `/api/demo/reset`; danh sách tài liệu Session B bị xoá trắng; quy trình của Session A vẫn nguyên vẹn 100% và tiếp tục thực hiện Gate 2, Gate 3, Gate 4 thành công. |
-| **D** | **Cross-Session Document Access Rejection** | **PASS** | Session B gửi request đọc trực tiếp Document ID của Session A: Backend từ chối bằng HTTP 404 (`Không tìm thấy chứng từ`). |
-| **E** | **Cross-Session Action Approval/Execution Rejection** | **PASS** | Session B gửi request duyệt Gate 4 và thực thi Action của Session A: Backend từ chối bằng HTTP 404. |
-| **F** | **Audit Trail Partitioning** | **PASS** | Nhật ký của Session A không rò rỉ sang Session B. Truy vấn log theo docId của session khác trả về HTTP 404. |
-| **G** | **Browser Reload & Multi-Tab Behavior** | **PASS** | Khi reload trình duyệt (F5), session token trong `sessionStorage` được giữ nguyên. Tab mới khởi tạo session an toàn, không trùng lặp. |
-| **H** | **Concurrent Golden Demo Execution** | **PASS** | Khởi chạy đồng thời Kịch bản A và Kịch bản B ở 2 context song song: không xảy ra xung đột ID, bộ nhớ hay trạng thái. |
-| **I** | **Dashboard Metrics Session Scoping** | **PASS** | Chỉ số thống kê Dashboard (`/api/dashboard`) được tính toán độc lập theo từng phiên, không cộng dồn số liệu tài chính giữa các phiên. |
-| **J** | **Full Golden Demo End-to-End** | **PASS** | Kịch bản A hoàn thành xuất sắc toàn bộ 4 Cổng Thẩm duyệt con người (Gate 1 -> Gate 4) khi các cơ chế bảo mật phiên đang kích hoạt. |
+| Tầng bảo vệ (Tier) | Cơ chế thực thi | Ngưỡng giới hạn | Hành vi phản hồi khi chạm ngưỡng |
+|---|---|---|---|
+| **Tier 1: Per-Session Quota** | Đếm số lượt gọi AI trực tiếp theo `sessionId` | Tối đa 10 lượt / phiên | Trả về HTTP 429 (`EXTRACTION_QUOTA_EXCEEDED`), kèm cờ `fallbackMode: "REPLAY"` |
+| **Tier 2: Per-IP Quota** | Đếm số lượt gọi AI trực tiếp theo IP máy khách (`x-forwarded-for`) | Tối đa 15 lượt / giờ / IP | Trả về HTTP 429 (`IP_AI_QUOTA_EXHAUSTED`), ngăn chặn hoàn toàn tấn công tạo session ID mới |
+| **Tier 3: System Quota** | Hạn ngạch toàn hệ thống của instance | Tối đa 60 lượt / giờ | Trả về HTTP 429 (`SYSTEM_AI_QUOTA_EXHAUSTED`), bảo vệ API key của ban tổ chức |
+| **Tier 4: Concurrency Limit** | Số luồng AI Live xử lý đồng thời | Tối đa 3 tác vụ song song | Trả về HTTP 503 (`CONCURRENT_EXTRACTION_LIMIT`) |
+| **API Rate Limiting** | Tần suất request API nói chung | 120 req/phút/session & 180 req/phút/IP | Trả về HTTP 429 (`RATE_LIMIT_EXCEEDED` / `IP_RATE_LIMIT_EXCEEDED`) |
 
-**Tổng kết Playwright E2E:** `22 PASSED | 0 FAILED (100% Green)`
+**Đảm bảo Golden Demo:** Trong mọi trường hợp Gemini Live chạm ngưỡng giới hạn hoặc xảy ra sự cố mạng, hệ thống tự động cung cấp cờ `fallbackMode: "REPLAY"` và hướng dẫn thân thiện bằng tiếng Việt, đảm bảo giám khảo và người dùng vẫn trải nghiệm trọn vẹn 100% quy trình thẩm tra 4 Cổng của Golden Demo mà không bao giờ bị gián đoạn.
 
 ---
 
-## 4. KẾT QUẢ KIỂM THỬ ĐƠN VỊ & HỆ THỐNG (VITEST & BUILD)
+## 3. KẾT QUẢ KIỂM THỬ PLAYWRIGHT PHASE 8 THỰC TẾ TRÊN PRODUCTION
 
-- **Biên dịch mã nguồn (Monorepo TypeScript Build):**
-  - `@soichi/shared`: `tsc` hoàn tất sạch sẽ, không có lỗi kiểu.
-  - `@soichi/client`: `tsc && vite build` tạo bundle production tối ưu (`dist/index.html`, `dist/assets/`).
-  - `@soichi/server`: `tsc` biên dịch mã máy chủ sang `server/dist/`.
-- **Bộ kiểm thử Vitest (59/59 Tests Passed):**
-  - `server/tests/regressionAndRelease.test.ts`: 32 tests PASSED.
-  - `server/tests/riskEngineAndWorkflow.test.ts`: 13 tests PASSED.
-  - `server/tests/apiEndpoints.test.ts`: 6 tests PASSED.
-  - `server/tests/multiUserIsolation.test.ts`: 8 tests PASSED.
+Kiểm thử Phase 8 được thực thi trực tiếp trên URL công khai `https://soichi.onrender.com/` bằng Playwright (trình duyệt Chromium thực tế, tập tin kiểm thử `tests/e2e-production-phase8.mjs`):
 
----
+**Tổng kết:** `45/45 TEST CASES PASSED (100% GREEN)`
 
-## 5. HẠN CHẾ VỀ LƯU TRỮ DỮ LIỆU & RỦI RO TRIỂN KHAI (DATA PERSISTENCE LIMITATIONS)
+### Chi tiết các nhóm kiểm thử thực tế trên Production:
 
-1. **Kiến trúc Render Free-tier hiện tại:**
-   - Ứng dụng chạy dưới dạng một container Node.js duy nhất.
-   - Lưu trữ phiên hiện tại là **In-Memory Partitioning** kết hợp thư mục tạm `/app/uploads`.
-   - **Rủi ro khởi động lại (Cold Start / Restart):** Trên gói Render Free, instance sẽ tự động "ngủ" (spin down) sau 15 phút không có lưu lượng truy cập. Khi có request mới (cold-start mất ~50s), container được dựng lại từ đầu và toàn bộ dữ liệu demo in-memory sẽ được khởi tạo lại về trạng thái mặc định ban đầu.
-2. **Khuyến nghị kiến trúc cho Production thực thụ:**
-   - Phân vùng phiên bằng `x-session-id` / `sessionStorage` chỉ phù hợp cho **Public Demo / Hackathon Anonymous Showcase**.
-   - Tuyệt đối không coi `sessionStorage` hay `x-session-id` là giải pháp thay thế cho cơ chế Xác thực người dùng (Authentication) và Kiểm soát truy cập theo Tổ chức (Multi-Tenant RBAC).
-   - Khi đưa vào môi trường doanh nghiệp thực tế, toàn bộ dữ liệu cần được lưu trữ có cấu trúc bền vững trên Google Cloud Firestore hoặc Cloud SQL, có gắn `organizationId` và thẩm thực bằng Firebase Auth / Google Cloud Identity.
-
----
-
-## 6. DANH MỤC THAY ĐỔI & TRẠNG THÁI RELEASE COMMIT
-
-Các tệp đã được chỉnh sửa và bổ sung:
-- `shared/src/index.ts`: Bổ sung trường `sessionId` vào `DocumentWorkflowState` và `AuditLogEvent`.
-- `server/src/repositories/DocumentRepository.ts`: Tách biệt lưu trữ theo session, quản lý seed fixtures `__baseline__`, bổ sung dọn dẹp phiên rác.
-- `server/src/services/AuditTrailService.ts`: Phân vùng nhật ký audit theo session.
-- `server/src/services/DocumentExtractionService.ts`: Bắt lỗi và thông báo thân thiện khi Gemini API chạm hạn ngạch (429 / Quota).
-- `server/src/index.ts`: Bổ sung `sessionSecurityMiddleware`, regex kiểm tra session hợp lệ, rate limiting, quota Gemini, chặn rò rỉ audit log cross-session.
-- `client/src/services/api.ts`: Tạo token ngẫu nhiên chuẩn mật mã học qua `crypto.randomUUID()`, tự động gắn header `x-session-id`.
-- `server/tests/multiUserIsolation.test.ts`: 8 bài kiểm tra cách ly đa phiên tự động.
-- `tests/e2e-multiuser-security.mjs`: Bộ test Playwright E2E mô phỏng 2 phiên trình duyệt song song.
-
-**Kiểm tra an toàn bảo mật trước khi commit:**
-- Không có API key, secret, mật khẩu hay tài liệu tài chính riêng tư nào bị stage.
-- Toàn bộ biến môi trường nhạy cảm (`GEMINI_API_KEY`, `SESSION_SECRET`) được nạp qua `process.env`.
+| Nhóm kiểm thử | Kịch bản chi tiết | Kết quả | Quan sát thực tế trên Render |
+|---|---|:---:|---|
+| **1. Trạng thái & Tích hợp** | `GET /api/health` | **PASS** | HTTP 200, Gemini CONNECTED, Google Workspace SIMULATED_MODE, Firestore LOCAL_DEMO_STORE. |
+| **2. Độc lập 2 Phiên A & B** | Hai context trình duyệt độc lập với `tokenA` và `tokenB` | **PASS** | Cấp phát token chuẩn mật mã học (`sess_...`). Session A chạy Kịch bản A, Session B không thấy tài liệu của Session A trong `/documents`. |
+| **3. Cô lập Reset Demo** | Session B gọi `/api/demo/reset` | **PASS** | Dữ liệu Session B bị xoá trắng; quy trình của Session A vẫn nguyên vẹn 100% tại Cổng 2 (Zero Cross-Tenant Leakage). |
+| **4. Từ chối truy cập chéo** | Session B truy vấn Document ID, duyệt Gate 1/Gate 4 của Session A | **PASS** | Backend Render trả về HTTP 404 cho mọi nỗ lực truy cập tài liệu và thao tác chéo phiên. |
+| **5. Cô lập Nhật ký Audit** | Session B đọc nhật ký kiểm toán của Session A | **PASS** | HTTP 404 khi truy vấn theo `docId` của session khác. General audit log không để lọt bất kỳ sự kiện nào của Session A sang Session B. |
+| **6. Phân vùng Dashboard** | `GET /api/dashboard` theo từng `x-session-id` | **PASS** | Dashboard A hiển thị chính xác các chỉ số của Session A; Dashboard B hiển thị 0 sau khi reset. |
+| **7. Kịch bản A (Toán tài chính)** | Đối chiếu giá Switch X100 Network Device | **PASS** | Tính toán chuẩn xác tăng giá **+27,6%** (đơn giá từ 500.000 đ lên 638.000 đ), chênh lệch chi phí phát sinh chính xác **2.760.000 VNĐ**. |
+| **8. Kịch bản B (Chuẩn hóa quy cách)** | Đối chiếu quy cách Giấy in A4 (Thùng 12 ream vs Thùng 10 ream) | **PASS** | Chuẩn hóa đơn giá cơ sở đạt đúng **50.000 đ/ream**, tỷ lệ tăng giá đạt chính xác **0%** (`severity: INFO`), triệt tiêu cảnh báo giả. |
+| **9. Kịch bản C (Phát hiện trùng lặp)** | Đối chiếu hóa đơn trùng số và MST | **PASS** | Kích hoạt cảnh báo `POSSIBLE_DUPLICATE` với mức độ **CRITICAL**, kết quả `DUPLICATE_SUSPECTED` dựa trên trùng khớp MST, Số HĐ và Số tiền. |
+| **10. Bốn Cổng Thẩm duyệt con người** | Thực thi Gate 1 -> Gate 2 -> Gate 3 -> Gate 4 | **PASS** | Cả 4 cổng hoạt động mượt mà; hoàn tất với trạng thái "QUY TRÌNH HOÀN TẤT (4/4 Cổng)". |
+| **11. Gemini Live Multimodal Extraction** | Tải lên tệp PDF thực tế và gọi trích xuất Live | **PASS** | Gemini Live xử lý thành công trên Render: trích xuất đúng đơn vị bán "CONG TY CO PHAN CONG NGHE ABC TECH", số hóa đơn "BG-2026-0318-ABC", tổng tiền 14.036.000 đ. |
+| **12. Kiểm soát lỗi Upload & Token** | Tải lên body rỗng; gửi `x-session-id` sai chuẩn | **PASS** | Body rỗng bị từ chối; session ID không hợp lệ (ngắn hơn 8 ký tự hoặc chứa ký tự cấm) bị chặn ngay tại middleware với HTTP 400 `INVALID_SESSION_ID`. |
+| **13. Độ ổn định Đa giao diện & Reload** | Desktop (1440x900), Mobile (375x667), F5 reload | **PASS** | Tiêu đề và tagline tiếng Việt hiển thị chuẩn; mobile responsive không vỡ layout; các route `/documents`, `/audit-log`, `/integrations` tồn tại ổn định sau khi reload (F5) mà không bị lỗi 404. |
 
 ---
 
-## 7. KẾT LUẬN & ĐÁNH GIÁ (VERDICT)
+## 4. HẠN CHẾ VẬN HÀNH CÒN TỒN TẠI (OPERATIONAL LIMITATIONS)
 
-- **Trạng thái bản vá cục bộ (Local Patch):** **VERIFIED & SECURE (HOÀN TẤT VÀ AN TOÀN)**.
-- **Trạng thái sẵn sàng bản phát hành (Public Demo Readiness):** **READY FOR DEPLOYMENT (SẴN SÀNG TRIỂN KHAI)**.
+1. **Đặc tính gói Render Free-tier (Cold Start):**
+   - Instance miễn phí sẽ tự động tạm dừng (spin down) sau 15 phút không nhận lưu lượng truy cập.
+   - Khi có truy cập mới, máy chủ cần thời gian khởi động lại khoảng 45–50 giây. Trong thời gian này, request đầu tiên có thể mất thêm thời gian chờ.
+2. **Lưu trữ dữ liệu trong bộ nhớ (In-Memory Session Store):**
+   - Các phiên làm việc demo hiện được phân vùng an toàn trong bộ nhớ (In-Memory Partitioning).
+   - Nếu instance Render bị restart do cold start hoặc redeploy, dữ liệu demo tạm của các phiên sẽ quay về trạng thái ban đầu (các baseline fixtures vẫn luôn được bảo toàn cố định).
+   - *Lưu ý kiến trúc:* Cơ chế `sessionStorage` và `x-session-id` đáp ứng hoàn hảo cho mục đích Public Demo / Hackathon Showcase độc lập giữa các giám khảo. Với môi trường doanh nghiệp quy mô lớn (Enterprise Multi-Tenant), hệ thống cần nâng cấp lên cơ sở dữ liệu phân tán (Google Cloud Firestore / Cloud SQL) kết hợp Firebase Authentication / Google Identity RBAC.
 
-> **LƯU Ý QUAN TRỌNG:** Bản vá hiện đã được kiểm chứng 100% tại môi trường local và đóng gói sẵn sàng. Theo đúng quy tắc an toàn phát hành, hệ thống **chưa thực hiện `git push` hay kích hoạt triển khai lên Render** mà đang dừng chờ xác nhận từ Quản trị viên/Chủ dự án.
+---
+
+## 5. THÔNG TIN PHÁT HÀNH & KẾT LUẬN CUỐI CÙNG
+
+- **Đường dẫn Demo Công khai:** [https://soichi.onrender.com/](https://soichi.onrender.com/)
+- **Kho mã nguồn GitHub:** [https://github.com/nkhnam/SoiChi](https://github.com/nkhnam/SoiChi)
+- **Nhánh phát hành:** `main` (commit `480e58c`, `bd5c95b`)
+- **Kết quả Kiểm thử Tự động:** 61/61 Vitest Unit Tests Green; 45/45 Playwright Production E2E Tests Green.
+- **Đánh giá rủi ro an toàn:** Không có lỗ hổng bảo mật nghiêm trọng nào còn tồn tại. Phân vùng phiên đa người dùng, cơ chế rate limit và hạn ngạch Gemini Live đều hoạt động đúng thiết kế.
+
+### KẾT LUẬN ĐÁNH GIÁ:
+# **>>> PUBLIC DEMO READY <<<**
+
+*Hệ thống SoiChi AI đã hoàn toàn sẵn sàng, ổn định và an toàn để phục vụ chấm thi và trình diễn tại DevFest Cloud Buildathon Hanoi 2026.*

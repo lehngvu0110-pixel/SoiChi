@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ProposedAction } from '@soichi/shared';
+import { api } from '../../services/api';
 import { 
   ShieldCheck, 
   Mail, 
@@ -11,7 +12,8 @@ import {
   Edit3, 
   AlertCircle,
   Clock,
-  Sparkles
+  Sparkles,
+  Key
 } from 'lucide-react';
 import { useLang } from '../../contexts/LanguageContext';
 
@@ -58,16 +60,31 @@ export const Gate4ActionApproval: React.FC<Gate4ActionApprovalProps> = ({
     onApproveAndExecute(list, true);
   };
 
+  const isOAuthConnected = Boolean(api.getOAuthToken());
+
   return (
     <div className="space-y-6">
       {/* Header Notification */}
-      <div className="bg-teal-50 border border-teal-200 rounded-xl p-4 flex items-start gap-3">
-        <ShieldCheck className="w-5 h-5 text-teal-600 shrink-0 mt-0.5" />
-        <div className="text-xs text-teal-900 leading-relaxed">
-          <strong className="font-semibold block text-sm mb-0.5">
-            {t.workflow.gate4.title}
-          </strong>
-          {t.workflow.gate4.subtitle}
+      <div className="bg-teal-50 border border-teal-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <ShieldCheck className="w-5 h-5 text-teal-600 shrink-0 mt-0.5" />
+          <div className="text-xs text-teal-900 leading-relaxed">
+            <strong className="font-semibold block text-sm mb-0.5">
+              {t.workflow.gate4.title}
+            </strong>
+            {t.workflow.gate4.subtitle}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <span className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg border flex items-center gap-1.5 ${
+            isOAuthConnected
+              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+              : 'bg-blue-50 text-blue-800 border-blue-200'
+          }`}>
+            <Key className="w-3.5 h-3.5" />
+            <span>{isOAuthConnected ? 'Google Workspace: LIVE' : 'Chế độ mô phỏng an toàn'}</span>
+          </span>
         </div>
       </div>
 
@@ -113,8 +130,12 @@ export const Gate4ActionApproval: React.FC<Gate4ActionApprovalProps> = ({
                         <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
                           {action.targetService}
                         </span>
-                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
-                          {action.executionMode === 'SIMULATED' ? 'Mô phỏng an toàn' : 'Trực tiếp'}
+                        <span className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                          isOAuthConnected
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-slate-100 text-slate-600 border-slate-200'
+                        }`}>
+                          {isOAuthConnected ? 'Trực tiếp (Live Mode)' : 'Mô phỏng an toàn'}
                         </span>
                       </div>
                       <h4 className="font-bold text-sm text-slate-900 mt-0.5">

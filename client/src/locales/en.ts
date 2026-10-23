@@ -108,7 +108,7 @@ export const en: Translations = {
     },
     modeSelection: 'Processing Engine:',
     replayMode: 'Sample Replay (Deterministic, fast, zero API quota)',
-    liveMode: 'Live Gemini 2.5 Flash (Direct Multimodal API)',
+    liveMode: 'Live Gemini 3.5 Flash (Direct Multimodal API)',
     launchButton: 'Launch Scenario',
   },
 };

@@ -197,4 +197,41 @@ export const api = {
     if (!res.ok) throw new Error('Failed to fetch audit logs');
     return res.json();
   },
+
+  async getGoogleAuthUrl(): Promise<{ configured: boolean; authUrl?: string; message?: string }> {
+    const res = await fetch(`${BASE_URL}/auth/google/url`, {
+      headers: sessionHeaders(),
+    });
+    return res.json();
+  },
+
+  async exchangeGoogleToken(payload: { code?: string; token?: string }): Promise<any> {
+    const res = await fetch(`${BASE_URL}/auth/google/token`, {
+      method: 'POST',
+      headers: sessionHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.error || 'Token exchange failed');
+    }
+    return res.json();
+  },
+
+  saveOAuthToken(token: string): void {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('soichi_google_access_token', token);
+    }
+  },
+
+  getOAuthToken(): string | null {
+    if (typeof window === 'undefined') return null;
+    return localStorage.getItem('soichi_google_access_token');
+  },
+
+  clearOAuthToken(): void {
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('soichi_google_access_token');
+    }
+  },
 };

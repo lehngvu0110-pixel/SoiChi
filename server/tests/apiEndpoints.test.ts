@@ -130,4 +130,27 @@ describe('SoiChi AI — Express Server API & Upload Error Handling (FIX I & O)',
     const errData = await reExtRes.json();
     expect(errData.code).toBe('ALREADY_VERIFIED');
   });
+
+  // TEST 9E: GET /api/health returns integration statuses for Firebase & Google Workspace
+  it('TEST 9E: GET /api/health returns valid integration statuses', async () => {
+    const res = await fetch(`${baseUrl}/api/health`);
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.status).toBe('ok');
+    expect(data.integrations).toBeDefined();
+    expect(data.integrations.firebase).toBeDefined();
+    expect(data.integrations.googleWorkspace).toBeDefined();
+    expect(data.integrations.googleWorkspace.features).toBeDefined();
+    expect(data.integrations.googleWorkspace.features.gmailApi).toBe('LIVE_READY');
+    expect(data.integrations.googleWorkspace.features.sheetsApi).toBe('LIVE_READY');
+    expect(data.integrations.googleWorkspace.features.calendarApi).toBe('LIVE_READY');
+  });
+
+  // TEST 9F: GET /api/auth/google/url handles missing and configured OAuth credentials
+  it('TEST 9F: GET /api/auth/google/url returns structured response', async () => {
+    const res = await fetch(`${baseUrl}/api/auth/google/url`);
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data).toHaveProperty('configured');
+  });
 });

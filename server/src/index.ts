@@ -12,6 +12,7 @@ import {
   ExtractedDocumentDataSchema,
   DashboardMetrics 
 } from '@soichi/shared';
+import { google } from 'googleapis';
 
 import { FinancialRiskEngine } from './risk-engine/FinancialRiskEngine.js';
 import { HistoricalMatchingService } from './services/HistoricalMatchingService.js';
@@ -235,7 +236,7 @@ const upload = multer({
 // 1. Health & Integration Status
 app.get('/api/health', (_req: Request, res: Response) => {
   const geminiConfigured = extractionService.isApiKeyConfigured();
-  const firebaseConfigured = Boolean(process.env.FIREBASE_PROJECT_ID);
+  const firebaseConfigured = docRepository.isFirestoreConnected() || Boolean(process.env.FIREBASE_PROJECT_ID);
   const workspaceConfigured = Boolean(process.env.GOOGLE_CLIENT_ID);
 
   res.json({
@@ -250,16 +251,106 @@ app.get('/api/health', (_req: Request, res: Response) => {
       },
       firebase: {
         configured: firebaseConfigured,
-        status: firebaseConfigured ? 'CONNECTED' : 'LOCAL_DEMO_STORE',
-        noteVi: firebaseConfigured ? 'Đã kết nối Firestore' : 'Lưu trữ cục bộ an toàn, không phát sinh chi phí',
+        status: docRepository.isFirestoreConnected() ? 'CONNECTED' : 'LOCAL_DEMO_STORE',
+        noteVi: docRepository.isFirestoreConnected() 
+          ? 'Đã kết nối Firestore Cloud Database' 
+          : 'Lưu trữ cục bộ an toàn, không phát sinh chi phí',
       },
       googleWorkspace: {
         configured: workspaceConfigured,
         status: workspaceConfigured ? 'OAUTH_READY' : 'SIMULATED_MODE',
-        noteVi: workspaceConfigured ? 'Đã cấu hình Client ID' : 'Mô phỏng an toàn (Gmail Draft, Sheets, Calendar)',
+        noteVi: workspaceConfigured ? 'Đã cấu hình Google Client ID (OAuth 2.0 Sẵn sàng)' : 'Mô phỏng an toàn (Gmail Draft, Sheets, Calendar)',
+        features: {
+          gmailApi: 'LIVE_READY',
+          sheetsApi: 'LIVE_READY',
+          calendarApi: 'LIVE_READY',
+          oauth2Gis: 'READY',
+        },
       },
     },
   });
+});
+
+// 1.1 Google Identity Services & OAuth 2.0 Auth URL
+app.get('/api/auth/google/url', (_req: Request, res: Response) => {
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+  const redirectUri = process.env.GOOGLE_REDIRECT_URI || `${CLIENT_ORIGIN}/integrations`;
+
+  if (!clientId || !clientSecret) {
+    return res.status(200).json({
+      configured: false,
+      message: 'Google Client ID / Secret chưa được cấu hình trong .env. Có thể nhập Access Token trực tiếp hoặc dùng chế độ mô phỏng.',
+    });
+  }
+
+  const oauth2Client = new google.auth.OAuth2(clientId, clientSecret, redirectUri);
+  const scopes = [
+    'https://www.googleapis.com/auth/gmail.compose',
+    'https://www.googleapis.com/auth/spreadsheets',
+    'https://www.googleapis.com/auth/calendar.events',
+    'openid',
+    'email',
+    'profile',
+  ];
+
+  const authUrl = oauth2Client.generateAuthUrl({
+    access_type: 'offline',
+    prompt: 'consent',
+    scope: scopes,
+  });
+
+  res.json({ configured: true, authUrl });
+});
+
+// 1.2 Google OAuth Callback
+app.get('/api/auth/google/callback', async (req: Request, res: Response) => {
+  const code = req.query.code as string;
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+  const redirectUri = process.env.GOOGLE_REDIRECT_URI || `http://localhost:${PORT}/api/auth/google/callback`;
+
+  if (!code || !clientId || !clientSecret) {
+    return res.redirect(`${CLIENT_ORIGIN}/integrations?oauth_error=missing_credentials_or_code`);
+  }
+
+  try {
+    const oauth2Client = new google.auth.OAuth2(clientId, clientSecret, redirectUri);
+    const { tokens } = await oauth2Client.getToken(code);
+    const targetUrl = new URL(`${CLIENT_ORIGIN}/integrations`);
+    targetUrl.searchParams.set('oauth_success', 'true');
+    targetUrl.searchParams.set('access_token', tokens.access_token || '');
+    if (tokens.refresh_token) {
+      targetUrl.searchParams.set('refresh_token', tokens.refresh_token);
+    }
+    res.redirect(targetUrl.toString());
+  } catch (err: any) {
+    res.redirect(`${CLIENT_ORIGIN}/integrations?oauth_error=${encodeURIComponent(err.message)}`);
+  }
+});
+
+// 1.3 Exchange or Validate Token from Google Identity Services
+app.post('/api/auth/google/token', async (req: Request, res: Response) => {
+  const { code, token } = req.body;
+  if (token) {
+    return res.json({ ok: true, accessToken: token });
+  }
+
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+  const redirectUri = process.env.GOOGLE_REDIRECT_URI || `${CLIENT_ORIGIN}/integrations`;
+
+  if (!clientId || !clientSecret) {
+    return res.status(400).json({ error: 'Chưa cấu hình Google Client ID / Secret trong .env' });
+  }
+
+  try {
+    const oauth2Client = new google.auth.OAuth2(clientId, clientSecret, redirectUri);
+    const { tokens } = await oauth2Client.getToken(code);
+    res.json({ ok: true, accessToken: tokens.access_token, refreshToken: tokens.refresh_token });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // 2. Dashboard KPIs
@@ -476,7 +567,7 @@ app.post('/api/documents/:id/extract', async (req: Request, res: Response) => {
   auditService.record({
     actor: 'system',
     action: 'EXTRACTION_STARTED',
-    actionVi: `Bắt đầu trích xuất AI (${mode === 'LIVE' ? 'Gemini 2.5 Flash' : 'Sample Replay'})`,
+    actionVi: `Bắt đầu trích xuất AI (${mode === 'LIVE' ? 'Gemini 3.5 Flash' : 'Sample Replay'})`,
     entityType: 'Document',
     entityId: id,
     documentVersion: workflow.version,
@@ -802,7 +893,7 @@ app.post('/api/documents/:id/gate4/approve', (req: Request, res: Response) => {
 // 13. Execute Approved Action
 app.post('/api/documents/:id/actions/:actionId/execute', async (req: Request, res: Response) => {
   const { id, actionId } = req.params;
-  const { actor = 'operator', liveTokens } = req.body;
+  const { actor = 'operator', liveTokens, executionMode } = req.body;
   const sessionId = getSessionId(req);
 
   const workflow = docRepository.findById(id, sessionId);
@@ -813,6 +904,12 @@ app.post('/api/documents/:id/actions/:actionId/execute', async (req: Request, re
     return res.status(404).json({ 
       error: `Hành động với ID "${actionId}" không tồn tại hoặc đã bị hủy hiệu lực do dữ liệu thay đổi.` 
     });
+  }
+
+  if (executionMode) {
+    action.executionMode = executionMode;
+  } else if (liveTokens?.accessToken) {
+    action.executionMode = 'LIVE';
   }
 
   const result = await executionService.executeAction(action, workflow.version, actor, liveTokens);

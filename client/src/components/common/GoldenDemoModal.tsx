@@ -191,7 +191,7 @@ export const GoldenDemoModal: React.FC<GoldenDemoModalProps> = ({
               >
                 <div className="flex items-center gap-1.5 font-bold">
                   <Cpu className="w-4 h-4 text-teal-600" />
-                  <span>Live Gemini 2.5 Flash</span>
+                  <span>Live Gemini 3.5 Flash</span>
                 </div>
                 <div className="text-[11px] text-slate-500 mt-0.5">
                   Gọi API Multimodal trực tiếp từ khóa server

@@ -161,10 +161,12 @@ export const DocumentWorkflowPage: React.FC = () => {
         // Execute ONLY actions returned by the server with current status APPROVED
         const approvedActions = updated.proposedActions.filter(a => a.approvalStatus === 'APPROVED');
         const executionFailures: string[] = [];
+        const token = api.getOAuthToken();
+        const liveTokens = token ? { accessToken: token } : undefined;
 
         for (const action of approvedActions) {
           try {
-            const execResult = await api.executeAction(updated.id, action.id);
+            const execResult = await api.executeAction(updated.id, action.id, liveTokens);
             if (!execResult.ok) {
               executionFailures.push(`${action.titleVi || action.title}: ${execResult.messageVi || execResult.message}`);
             }
@@ -204,7 +206,9 @@ export const DocumentWorkflowPage: React.FC = () => {
     setIsLoading(true);
     setError(null);
     try {
-      await api.executeAction(workflow.id, actionId);
+      const token = api.getOAuthToken();
+      const liveTokens = token ? { accessToken: token } : undefined;
+      await api.executeAction(workflow.id, actionId, liveTokens);
       const updated = await api.getDocument(workflow.id);
       setWorkflow(updated);
       const approvedActions = updated.proposedActions.filter(a => a.approvalStatus === 'APPROVED');
@@ -298,7 +302,7 @@ export const DocumentWorkflowPage: React.FC = () => {
               Tải lên Báo giá, Hóa đơn hoặc Chứng từ chi tiêu
             </h3>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              Hỗ trợ định dạng PDF, JPG, PNG (tối đa 10MB). Dữ liệu được trích xuất bằng Gemini 2.5 Flash và bảo mật tuyệt đối.
+              Hỗ trợ định dạng PDF, JPG, PNG (tối đa 10MB). Dữ liệu được trích xuất bằng Gemini 3.5 Flash và bảo mật tuyệt đối.
             </p>
           </div>
 

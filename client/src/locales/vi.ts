@@ -106,7 +106,7 @@ export const vi = {
     },
     modeSelection: 'Chế độ xử lý:',
     replayMode: 'Sample Replay (Nhanh, xác thực, không tốn API)',
-    liveMode: 'Live Gemini 2.5 Flash (Gọi API thật)',
+    liveMode: 'Live Gemini 3.5 Flash (Gọi API thật)',
     launchButton: 'Khởi chạy kịch bản',
   },
 };

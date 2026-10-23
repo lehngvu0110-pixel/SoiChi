@@ -1,4 +1,5 @@
 import { DocumentWorkflowState, ExtractedDocumentData } from '@soichi/shared';
+import admin from 'firebase-admin';
 
 export const DEFAULT_SEED_DOCUMENTS: ExtractedDocumentData[] = [
   {
@@ -34,9 +35,47 @@ export class DocumentRepository {
   private workflows = new Map<string, DocumentWorkflowState>();
   private registeredDocuments: Array<{ doc: ExtractedDocumentData; workflowId?: string; sessionId: string }> = [];
   private sessionLastActive = new Map<string, number>();
+  private firestoreDb: admin.firestore.Firestore | null = null;
+  private isFirebaseInitialized = false;
 
   constructor() {
+    this.initFirebase();
     this.initBaselineSeedDocuments();
+  }
+
+  private initFirebase(): void {
+    const projectId = process.env.FIREBASE_PROJECT_ID;
+    if (!projectId) return;
+
+    try {
+      if (!admin.apps.length) {
+        const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
+        const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n');
+
+        if (clientEmail && privateKey) {
+          admin.initializeApp({
+            credential: admin.credential.cert({
+              projectId,
+              clientEmail,
+              privateKey,
+            }),
+          });
+        } else {
+          admin.initializeApp({ projectId });
+        }
+      }
+      this.firestoreDb = admin.firestore();
+      this.isFirebaseInitialized = true;
+      console.log(`[FIREBASE] Firestore connected successfully for project "${projectId}".`);
+    } catch (err: any) {
+      console.warn(`[FIREBASE] Firestore init skipped: ${err.message}. Running in local resilient store.`);
+      this.firestoreDb = null;
+      this.isFirebaseInitialized = false;
+    }
+  }
+
+  public isFirestoreConnected(): boolean {
+    return this.isFirebaseInitialized && this.firestoreDb !== null;
   }
 
   private initBaselineSeedDocuments(): void {
@@ -57,6 +96,18 @@ export class DocumentRepository {
     if (workflow.sessionId) {
       this.touchSession(workflow.sessionId);
     }
+
+    // Dual persistence: sync to Firestore cloud collection if active
+    if (this.firestoreDb) {
+      this.firestoreDb
+        .collection('workflows')
+        .doc(workflow.id)
+        .set(JSON.parse(JSON.stringify(workflow)))
+        .catch((err) => {
+          console.warn(`[FIREBASE] Firestore sync warning for ${workflow.id}:`, err.message);
+        });
+    }
+
     return workflow;
   }
 
@@ -129,6 +180,9 @@ export class DocumentRepository {
       for (const [id, wf] of this.workflows.entries()) {
         if (wf.sessionId === sessionId) {
           this.workflows.delete(id);
+          if (this.firestoreDb) {
+            this.firestoreDb.collection('workflows').doc(id).delete().catch(() => {});
+          }
         }
       }
       this.registeredDocuments = this.registeredDocuments.filter(

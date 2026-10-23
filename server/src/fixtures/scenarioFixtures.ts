@@ -1,0 +1,88 @@
+import { ExtractedDocumentData } from '@soichi/shared';
+
+export const SCENARIO_A_FIXTURE: ExtractedDocumentData = {
+  documentType: 'QUOTATION',
+  supplierName: 'Công ty Cổ phần Công nghệ ABC Tech',
+  supplierTaxId: '0108998877',
+  documentNumber: 'BG-2026-0318-ABC',
+  issueDate: '2026-03-18',
+  dueDate: '2026-03-25',
+  currency: 'VND',
+  lineItems: [
+    {
+      id: 'item-abc-1',
+      description: 'Thiết bị mạng Switch X100 Network Device',
+      sku: 'X100-NET',
+      quantity: 20,
+      unit: 'cái',
+      packaging: '1 cái/hộp',
+      unitPrice: 638000,
+      discount: 0,
+      vatRate: 10,
+      lineTotal: 12760000,
+    },
+  ],
+  subtotal: 12760000,
+  vatAmount: 1276000,
+  totalAmount: 14036000,
+  notes: ['Báo giá kèm cam kết giao hàng trong 48h làm việc.'],
+  isEdited: false,
+};
+
+export const SCENARIO_B_FIXTURE: ExtractedDocumentData = {
+  documentType: 'INVOICE',
+  supplierName: 'Công ty TNHH Văn Phòng Phẩm Sao Mai',
+  supplierTaxId: '0106655443',
+  documentNumber: 'HD-2026-0145-VPP',
+  issueDate: '2026-03-20',
+  dueDate: '2026-04-05',
+  currency: 'VND',
+  lineItems: [
+    {
+      id: 'item-vpp-1',
+      description: 'Giấy in A4 Double A 70gsm',
+      sku: 'DA-A4-70',
+      quantity: 10,
+      unit: 'thùng',
+      packaging: 'Thùng 12 ream',
+      unitPrice: 600000,
+      discount: 0,
+      vatRate: 8,
+      lineTotal: 6000000,
+    },
+  ],
+  subtotal: 6000000,
+  vatAmount: 480000,
+  totalAmount: 6480000,
+  notes: ['Quy cách mới từ nhà máy: Đóng thùng 12 ream thay vì 10 ream trước đây.'],
+  isEdited: false,
+};
+
+export const SCENARIO_C_FIXTURE: ExtractedDocumentData = {
+  documentType: 'INVOICE',
+  supplierName: 'Công ty Cổ phần Công nghệ ABC Tech',
+  supplierTaxId: '0108998877',
+  documentNumber: 'BG-2026-0318-ABC',
+  issueDate: '2026-03-18',
+  dueDate: '2026-03-25',
+  currency: 'VND',
+  lineItems: [
+    {
+      id: 'item-abc-dup-1',
+      description: 'Thiết bị mạng Switch X100 Network Device (Bản sao đối chiếu)',
+      sku: 'X100-NET',
+      quantity: 20,
+      unit: 'cái',
+      packaging: '1 cái/hộp',
+      unitPrice: 638000,
+      discount: 0,
+      vatRate: 10,
+      lineTotal: 12760000,
+    },
+  ],
+  subtotal: 12760000,
+  vatAmount: 1276000,
+  totalAmount: 14036000,
+  notes: ['Cảnh báo: Chứng từ có cùng số, ngày và mã số thuế đã tồn tại trong kỳ kế toán.'],
+  isEdited: false,
+};

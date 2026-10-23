@@ -1,0 +1,28 @@
+steps:
+  # 1. Build the container image
+  - name: 'gcr.io/cloud-builders/docker'
+    args: ['build', '-t', 'gcr.io/$PROJECT_ID/soichi-ai:$COMMIT_SHA', '.']
+
+  # 2. Push the image to Container Registry / Artifact Registry
+  - name: 'gcr.io/cloud-builders/docker'
+    args: ['push', 'gcr.io/$PROJECT_ID/soichi-ai:$COMMIT_SHA']
+
+  # 3. Deploy to Google Cloud Run
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: gcloud
+    args:
+      - 'run'
+      - 'deploy'
+      - 'soichi-ai'
+      - '--image'
+      - 'gcr.io/$PROJECT_ID/soichi-ai:$COMMIT_SHA'
+      - '--region'
+      - 'asia-southeast1'
+      - '--platform'
+      - 'managed'
+      - '--allow-unauthenticated'
+      - '--set-env-vars'
+      - 'NODE_ENV=production,DEFAULT_TIMEZONE=Asia/Ho_Chi_Minh'
+
+images:
+  - 'gcr.io/$PROJECT_ID/soichi-ai:$COMMIT_SHA'

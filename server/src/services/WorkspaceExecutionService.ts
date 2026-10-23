@@ -1,0 +1,262 @@
+import { ProposedAction } from '@soichi/shared';
+import { AuditTrailService } from './AuditTrailService.js';
+import { google } from 'googleapis';
+
+export interface ExecutionResult {
+  ok: boolean;
+  actionId: string;
+  executionMode: 'SIMULATED' | 'LIVE';
+  message: string;
+  messageVi: string;
+  externalResourceId?: string;
+  executedAt: string;
+  details?: Record<string, any>;
+}
+
+export class WorkspaceExecutionService {
+  private auditService: AuditTrailService;
+  private executingActionIds = new Set<string>();
+
+  constructor(auditService: AuditTrailService) {
+    this.auditService = auditService;
+  }
+
+  /**
+   * Execute an approved action in Simulated or Live mode with strict idempotency.
+   */
+  public async executeAction(
+    action: ProposedAction,
+    currentDocumentVersion: number,
+    actor: string,
+    liveTokens?: { accessToken: string; refreshToken?: string }
+  ): Promise<ExecutionResult> {
+    // 1. Pre-execution checks
+    if (action.approvalStatus !== 'APPROVED') {
+      return {
+        ok: false,
+        actionId: action.id,
+        executionMode: action.executionMode,
+        message: 'Action must be explicitly APPROVED by a human reviewer before execution.',
+        messageVi: 'Hành động phải được con người phê duyệt (APPROVED) trước khi thực thi.',
+        executedAt: new Date().toISOString(),
+      };
+    }
+
+    if (action.approvedVersion !== currentDocumentVersion) {
+      return {
+        ok: false,
+        actionId: action.id,
+        executionMode: action.executionMode,
+        message: `Action was approved for version v${action.approvedVersion}, but document is now at v${currentDocumentVersion}. Re-approval required.`,
+        messageVi: `Hành động được phê duyệt trên phiên bản v${action.approvedVersion}, nhưng chứng từ hiện tại là v${currentDocumentVersion}. Dữ liệu đã thay đổi, yêu cầu phê duyệt lại.`,
+        executedAt: new Date().toISOString(),
+      };
+    }
+
+    // 2. Concurrency / duplicate guard
+    if (this.executingActionIds.has(action.id)) {
+      return {
+        ok: false,
+        actionId: action.id,
+        executionMode: action.executionMode,
+        message: 'Action execution is already in progress.',
+        messageVi: 'Hành động này đang trong quá trình thực thi, vui lòng không nhấn liên tục.',
+        executedAt: new Date().toISOString(),
+      };
+    }
+
+    this.executingActionIds.add(action.id);
+    action.executionStatus = 'EXECUTING';
+
+    try {
+      if (action.executionMode === 'SIMULATED') {
+        return await this.executeSimulated(action, actor);
+      } else {
+        return await this.executeLive(action, actor, liveTokens);
+      }
+    } finally {
+      this.executingActionIds.delete(action.id);
+    }
+  }
+
+  /**
+   * Safe Simulated Mode for public demo:
+   * Generates realistic simulated outcomes without touching external Google services.
+   */
+  private async executeSimulated(action: ProposedAction, actor: string): Promise<ExecutionResult> {
+    const timestamp = new Date().toISOString();
+    let externalResourceId = '';
+    let messageVi = '';
+    let message = '';
+
+    switch (action.actionType) {
+      case 'GMAIL_DRAFT':
+        externalResourceId = `simulated-draft-${Date.now().toString(36)}`;
+        message = `Simulated Gmail draft created for recipient "${action.payload.recipientEmail}".`;
+        messageVi = `Đã tạo thư nháp mô phỏng gửi đến "${action.payload.recipientEmail}" (Chế độ mô phỏng an toàn). Không phát sinh gửi thực tế.`;
+        break;
+
+      case 'SHEETS_RECORD':
+        externalResourceId = `simulated-sheet-row-${Math.floor(100 + Math.random() * 900)}`;
+        message = `Simulated row appended to Google Sheet "${action.payload.sheetName}".`;
+        messageVi = `Đã ghi nhận dòng đối soát vào Google Sheet "${action.payload.sheetName}" (Chế độ mô phỏng an toàn).`;
+        break;
+
+      case 'CALENDAR_REMINDER':
+        externalResourceId = `simulated-event-${Date.now().toString(36)}`;
+        message = `Simulated payment reminder scheduled for "${action.payload.dueDate}".`;
+        messageVi = `Đã lên lịch nhắc hạn thanh toán "${action.payload.dueDate}" trên Google Calendar (Chế độ mô phỏng an toàn).`;
+        break;
+
+      default:
+        externalResourceId = `simulated-generic-${Date.now().toString(36)}`;
+        message = 'Simulated action executed successfully.';
+        messageVi = 'Thực thi hành động mô phỏng thành công.';
+    }
+
+    action.executionStatus = 'SUCCESS';
+    action.executionResult = {
+      externalResourceId,
+      mode: 'SIMULATED',
+      executedAt: timestamp,
+      message,
+      messageVi,
+    };
+
+    this.auditService.record({
+      actor,
+      action: 'ACTION_EXECUTED_SIMULATED',
+      actionVi: `Thực thi mô phỏng: ${action.titleVi}`,
+      entityType: 'ProposedAction',
+      entityId: action.id,
+      documentVersion: action.approvedVersion,
+      status: 'SUCCESS',
+      details: {
+        actionType: action.actionType,
+        targetService: action.targetService,
+        externalResourceId,
+        mode: 'SIMULATED',
+      },
+    });
+
+    return {
+      ok: true,
+      actionId: action.id,
+      executionMode: 'SIMULATED',
+      message,
+      messageVi,
+      externalResourceId,
+      executedAt: timestamp,
+    };
+  }
+
+  /**
+   * Live Mode for actual authenticated Google Workspace integration.
+   * If tokens or credentials are not configured, refuses and reports honest failure.
+   */
+  private async executeLive(
+    action: ProposedAction,
+    actor: string,
+    liveTokens?: { accessToken: string; refreshToken?: string }
+  ): Promise<ExecutionResult> {
+    const timestamp = new Date().toISOString();
+
+    if (!liveTokens || !liveTokens.accessToken) {
+      action.executionStatus = 'FAILED';
+      const msg = 'Google Workspace OAuth is not authorized for Live Mode. Please connect your Google account or switch to Simulated Mode.';
+      const msgVi = 'Chưa xác thực Google Workspace OAuth cho Chế độ Trực tiếp. Vui lòng kết nối tài khoản Google hoặc chuyển sang Chế độ Mô phỏng.';
+
+      this.auditService.record({
+        actor,
+        action: 'ACTION_EXECUTION_BLOCKED',
+        actionVi: `Từ chối thực thi trực tiếp: Chưa có OAuth token`,
+        entityType: 'ProposedAction',
+        entityId: action.id,
+        documentVersion: action.approvedVersion,
+        status: 'WARNING',
+        details: { actionType: action.actionType, reason: 'Missing OAuth tokens' },
+      });
+
+      return {
+        ok: false,
+        actionId: action.id,
+        executionMode: 'LIVE',
+        message: msg,
+        messageVi: msgVi,
+        executedAt: timestamp,
+      };
+    }
+
+    try {
+      const oauth2Client = new google.auth.OAuth2();
+      oauth2Client.setCredentials({ access_token: liveTokens.accessToken });
+
+      if (action.actionType === 'GMAIL_DRAFT') {
+        const gmail = google.gmail({ version: 'v1', auth: oauth2Client });
+        const rawEmail = [
+          `To: ${action.payload.recipientEmail}`,
+          `Subject: =?utf-8?B?${Buffer.from(action.payload.subject).toString('base64')}?=`,
+          'Content-Type: text/plain; charset=utf-8',
+          '',
+          action.payload.body,
+        ].join('\n');
+
+        const encodedEmail = Buffer.from(rawEmail)
+          .toString('base64')
+          .replace(/\+/g, '-')
+          .replace(/\//g, '_')
+          .replace(/=+$/, '');
+
+        const res = await gmail.users.drafts.create({
+          userId: 'me',
+          requestBody: {
+            message: { raw: encodedEmail },
+          },
+        });
+
+        action.executionStatus = 'SUCCESS';
+        action.executionResult = {
+          draftId: res.data.id,
+          mode: 'LIVE',
+          executedAt: timestamp,
+        };
+
+        return {
+          ok: true,
+          actionId: action.id,
+          executionMode: 'LIVE',
+          message: `Real Gmail draft created successfully (ID: ${res.data.id}).`,
+          messageVi: `Đã tạo thư nháp thật trên Gmail (ID: ${res.data.id}).`,
+          externalResourceId: res.data.id || '',
+          executedAt: timestamp,
+        };
+      }
+
+      // If other live services requested but not yet authorized
+      throw new Error(`Live execution for ${action.targetService} requires explicit scope permissions.`);
+    } catch (err: any) {
+      action.executionStatus = 'FAILED';
+      action.executionResult = { error: err.message, mode: 'LIVE' };
+
+      this.auditService.record({
+        actor,
+        action: 'ACTION_EXECUTION_ERROR',
+        actionVi: `Lỗi thực thi trực tiếp Google Workspace: ${err.message}`,
+        entityType: 'ProposedAction',
+        entityId: action.id,
+        documentVersion: action.approvedVersion,
+        status: 'ERROR',
+        details: { error: err.message },
+      });
+
+      return {
+        ok: false,
+        actionId: action.id,
+        executionMode: 'LIVE',
+        message: `Execution failed: ${err.message}`,
+        messageVi: `Thực thi thất bại: ${err.message}`,
+        executedAt: timestamp,
+      };
+    }
+  }
+}

@@ -163,6 +163,7 @@ export interface AuditLogEvent {
   documentVersion: number;
   status: 'SUCCESS' | 'WARNING' | 'ERROR' | 'INFO';
   details: Record<string, any>;
+  sessionId?: string;
 }
 
 export interface DocumentWorkflowState {
@@ -181,6 +182,7 @@ export interface DocumentWorkflowState {
   proposedActions: ProposedAction[];
   verificationEvents: VerificationEvent[];
   isDemoScenario?: 'SCENARIO_A' | 'SCENARIO_B' | 'SCENARIO_C' | null;
+  sessionId?: string;
   createdAt: string;
   updatedAt: string;
 }

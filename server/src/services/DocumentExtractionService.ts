@@ -116,6 +116,17 @@ Chỉ trả về JSON thuần túy, không có markdown formatting hay giải th
       const validated = ExtractedDocumentDataSchema.parse(parsed);
       return validated;
     } catch (err: any) {
+      const msg = err.message || '';
+      if (
+        msg.includes('RESOURCE_EXHAUSTED') || 
+        msg.includes('429') || 
+        msg.toLowerCase().includes('quota') || 
+        msg.toLowerCase().includes('rate limit')
+      ) {
+        throw new Error(
+          'Hạn ngạch Google Gemini API của hệ thống tạm thời hết lượt (Resource Exhausted / Rate Limit). Vui lòng thử lại sau ít phút hoặc sử dụng chế độ "Sample Replay" cho kịch bản mẫu.'
+        );
+      }
       throw new Error(`Gemini Multimodal Extraction Error: ${err.message}`);
     }
   }

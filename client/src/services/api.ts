@@ -7,15 +7,39 @@ import {
 
 const BASE_URL = '/api';
 
+function getSessionId(): string {
+  if (typeof window === 'undefined') return 'sess_default_server_side';
+  let sid = sessionStorage.getItem('soichi_session_id');
+  if (!sid || !/^sess_[a-zA-Z0-9_-]{16,64}$/.test(sid)) {
+    const rand = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+      ? crypto.randomUUID().replace(/-/g, '')
+      : Math.random().toString(36).substring(2) + Date.now().toString(36);
+    sid = `sess_${rand}`;
+    sessionStorage.setItem('soichi_session_id', sid);
+  }
+  return sid;
+}
+
+function sessionHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    'x-session-id': getSessionId(),
+    ...extra,
+  };
+}
+
 export const api = {
   async getHealth() {
-    const res = await fetch(`${BASE_URL}/health`);
+    const res = await fetch(`${BASE_URL}/health`, {
+      headers: sessionHeaders(),
+    });
     if (!res.ok) throw new Error('Failed to fetch system health');
     return res.json();
   },
 
   async getDashboard(): Promise<DashboardMetrics> {
-    const res = await fetch(`${BASE_URL}/dashboard`);
+    const res = await fetch(`${BASE_URL}/dashboard`, {
+      headers: sessionHeaders(),
+    });
     if (!res.ok) throw new Error('Failed to fetch dashboard metrics');
     return res.json();
   },
@@ -25,6 +49,7 @@ export const api = {
     formData.append('file', file);
     const res = await fetch(`${BASE_URL}/documents/upload`, {
       method: 'POST',
+      headers: sessionHeaders(),
       body: formData,
     });
     if (!res.ok) {
@@ -41,7 +66,7 @@ export const api = {
   ): Promise<DocumentWorkflowState> {
     const res = await fetch(`${BASE_URL}/documents/${id}/extract`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: sessionHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ mode, scenarioType }),
     });
     if (!res.ok) {
@@ -54,25 +79,33 @@ export const api = {
   async launchDemoScenario(type: 'SCENARIO_A' | 'SCENARIO_B' | 'SCENARIO_C'): Promise<DocumentWorkflowState> {
     const res = await fetch(`${BASE_URL}/demo/scenario/${type}`, {
       method: 'POST',
+      headers: sessionHeaders(),
     });
     if (!res.ok) throw new Error('Failed to launch demo scenario');
     return res.json();
   },
 
   async resetDemo(): Promise<{ ok: boolean; message: string }> {
-    const res = await fetch(`${BASE_URL}/demo/reset`, { method: 'POST' });
+    const res = await fetch(`${BASE_URL}/demo/reset`, { 
+      method: 'POST',
+      headers: sessionHeaders(),
+    });
     if (!res.ok) throw new Error('Failed to reset demo');
     return res.json();
   },
 
   async getDocuments(): Promise<DocumentWorkflowState[]> {
-    const res = await fetch(`${BASE_URL}/documents`);
+    const res = await fetch(`${BASE_URL}/documents`, {
+      headers: sessionHeaders(),
+    });
     if (!res.ok) throw new Error('Failed to fetch documents');
     return res.json();
   },
 
   async getDocument(id: string): Promise<DocumentWorkflowState> {
-    const res = await fetch(`${BASE_URL}/documents/${id}`);
+    const res = await fetch(`${BASE_URL}/documents/${id}`, {
+      headers: sessionHeaders(),
+    });
     if (!res.ok) throw new Error('Failed to fetch document');
     return res.json();
   },
@@ -84,7 +117,7 @@ export const api = {
   ): Promise<{ workflow: DocumentWorkflowState; invalidated: boolean }> {
     const res = await fetch(`${BASE_URL}/documents/${id}/gate1/verify`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: sessionHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ updatedData, isEdited, actor: 'Auditor' }),
     });
     if (!res.ok) {
@@ -97,7 +130,7 @@ export const api = {
   async verifyGate2(id: string, matches: any[], notes?: string): Promise<DocumentWorkflowState> {
     const res = await fetch(`${BASE_URL}/documents/${id}/gate2/verify`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: sessionHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ matches, notes, actor: 'Auditor' }),
     });
     if (!res.ok) {
@@ -113,7 +146,7 @@ export const api = {
   ): Promise<DocumentWorkflowState> {
     const res = await fetch(`${BASE_URL}/documents/${id}/gate3/verify`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: sessionHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ reviews, actor: 'Auditor' }),
     });
     if (!res.ok) {
@@ -129,7 +162,7 @@ export const api = {
   ): Promise<DocumentWorkflowState> {
     const res = await fetch(`${BASE_URL}/documents/${id}/gate4/approve`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: sessionHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ approvals, actor: 'Executive Manager' }),
     });
     if (!res.ok) {
@@ -146,7 +179,7 @@ export const api = {
   ): Promise<any> {
     const res = await fetch(`${BASE_URL}/documents/${docId}/actions/${actionId}/execute`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: sessionHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ actor: 'Operator', liveTokens }),
     });
     if (!res.ok) {
@@ -158,7 +191,9 @@ export const api = {
 
   async getAuditLogs(docId?: string): Promise<AuditLogEvent[]> {
     const url = docId ? `${BASE_URL}/audit-logs?docId=${docId}` : `${BASE_URL}/audit-logs`;
-    const res = await fetch(url);
+    const res = await fetch(url, {
+      headers: sessionHeaders(),
+    });
     if (!res.ok) throw new Error('Failed to fetch audit logs');
     return res.json();
   },

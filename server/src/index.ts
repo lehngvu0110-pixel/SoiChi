@@ -4,6 +4,7 @@ import dotenv from 'dotenv';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { 
   DocumentWorkflowState, 
@@ -38,18 +39,124 @@ const fixturesDir = path.resolve(process.cwd(), 'server/fixtures');
 if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
 if (!fs.existsSync(fixturesDir)) fs.mkdirSync(fixturesDir, { recursive: true });
 
-// Middleware
+// Domain Services
+const auditService = new AuditTrailService();
+const riskEngine = new FinancialRiskEngine();
+const matchingService = new HistoricalMatchingService();
+const verificationService = new HumanVerificationService(auditService);
+const proposalService = new ActionProposalService();
+const executionService = new WorkspaceExecutionService(auditService);
+const extractionService = new DocumentExtractionService();
+const docRepository = new DocumentRepository();
+
+// Rate Limiting & Demo Protection stores
+interface RateLimitBucket {
+  count: number;
+  resetAt: number;
+}
+const apiRateLimits = new Map<string, RateLimitBucket>();
+const liveExtractionQuotas = new Map<string, number>();
+const MAX_LIVE_EXTRACTIONS_PER_SESSION = 10;
+const MAX_CONCURRENT_LIVE_EXTRACTIONS = 3;
+let currentLiveExtractionsCount = 0;
+
+// Periodic cleanup of abandoned demo sessions (every 30 minutes)
+setInterval(() => {
+  const cleaned = docRepository.cleanupAbandonedSessions(2 * 60 * 60 * 1000);
+  if (cleaned > 0) {
+    console.log(`[CLEANUP] Purged ${cleaned} abandoned demo sessions.`);
+  }
+}, 30 * 60 * 1000).unref();
+
+// Validates session ID format: strictly alphanumeric, hyphen or underscore, 8 to 128 characters
+export function isValidSessionId(id: string): boolean {
+  return typeof id === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(id.trim());
+}
+
+// Session resolution and security middleware
+function getSessionId(req: Request): string {
+  return (req as any).sessionId;
+}
+
+function sessionSecurityMiddleware(req: Request, res: Response, next: NextFunction) {
+  // Static assets and health check bypass session validation
+  if (req.path.startsWith('/assets') || req.path === '/api/health' || req.path.startsWith('/fixtures')) {
+    return next();
+  }
+
+  const rawHeader = req.headers['x-session-id'];
+  let sessionId: string | undefined;
+
+  if (rawHeader !== undefined) {
+    if (typeof rawHeader !== 'string' || !isValidSessionId(rawHeader)) {
+      return res.status(400).json({
+        error: 'Mã phiên làm việc (x-session-id) không hợp lệ. Yêu cầu token an toàn từ 8 đến 128 ký tự (chữ cái, số, gạch nối, gạch dưới).',
+        code: 'INVALID_SESSION_ID',
+        timestamp: new Date().toISOString(),
+      });
+    }
+    sessionId = rawHeader.trim();
+  } else if (req.headers.cookie) {
+    const cookies = req.headers.cookie.split(';').map((c) => c.trim());
+    const sessCookie = cookies.find((c) => c.startsWith('soichi_session='));
+    if (sessCookie) {
+      const val = decodeURIComponent(sessCookie.split('=')[1]);
+      if (isValidSessionId(val)) {
+        sessionId = val;
+      }
+    }
+  }
+
+  if (!sessionId) {
+    // Missing session ID: DO NOT fallback to a shared session.
+    // Issue a cryptographically unpredictable session ID for this isolated request/session.
+    sessionId = `sess_${crypto.randomUUID().replace(/-/g, '')}`;
+  }
+
+  // Attach resolved session ID to request and response
+  (req as any).sessionId = sessionId;
+  res.setHeader('x-session-id', sessionId);
+  res.cookie('soichi_session', sessionId, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 24 * 60 * 60 * 1000,
+  });
+  docRepository.touchSession(sessionId);
+
+  // Apply per-session rate limiting (120 req / minute)
+  const now = Date.now();
+  let bucket = apiRateLimits.get(sessionId);
+  if (!bucket || now > bucket.resetAt) {
+    bucket = { count: 1, resetAt: now + 60000 };
+    apiRateLimits.set(sessionId, bucket);
+  } else {
+    bucket.count++;
+    if (bucket.count > 120) {
+      return res.status(429).json({
+        error: 'Tần suất gửi yêu cầu quá nhanh từ phiên này. Vui lòng chờ ít giây trước khi thử lại.',
+        code: 'RATE_LIMIT_EXCEEDED',
+        retryAfterMs: Math.max(0, bucket.resetAt - now),
+      });
+    }
+  }
+
+  next();
+}
+
+// Global Middleware
 app.use(cors({ origin: CLIENT_ORIGIN, credentials: true }));
 app.use(express.json({ limit: '20mb' }));
-app.use('/uploads', express.static(uploadsDir));
-app.use('/fixtures', express.static(fixturesDir));
+app.use('/uploads', express.static(uploadsDir, { dotfiles: 'ignore', index: false }));
+app.use('/fixtures', express.static(fixturesDir, { dotfiles: 'ignore', index: false }));
+app.use(sessionSecurityMiddleware);
 
 // Multer upload config
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, uploadsDir),
   filename: (_req, file, cb) => {
     const ext = path.extname(file.originalname);
-    const unique = `${Date.now()}-${uuidv4().substring(0, 8)}${ext}`;
+    const unique = `${Date.now()}-${uuidv4()}${ext}`;
     cb(null, unique);
   },
 });
@@ -66,16 +173,6 @@ const upload = multer({
     }
   },
 });
-
-// Domain Services
-const auditService = new AuditTrailService();
-const riskEngine = new FinancialRiskEngine();
-const matchingService = new HistoricalMatchingService();
-const verificationService = new HumanVerificationService(auditService);
-const proposalService = new ActionProposalService();
-const executionService = new WorkspaceExecutionService(auditService);
-const extractionService = new DocumentExtractionService();
-const docRepository = new DocumentRepository();
 
 // =========================================================================
 // API ROUTES
@@ -112,8 +209,9 @@ app.get('/api/health', (_req: Request, res: Response) => {
 });
 
 // 2. Dashboard KPIs
-app.get('/api/dashboard', (_req: Request, res: Response) => {
-  const allDocs = docRepository.findAll();
+app.get('/api/dashboard', (req: Request, res: Response) => {
+  const sessionId = getSessionId(req);
+  const allDocs = docRepository.findAll(sessionId);
   
   let awaitingVerification = 0;
   let riskFindingsCount = 0;
@@ -191,6 +289,7 @@ app.post('/api/documents/upload', upload.single('file'), (req: Request, res: Res
     return res.status(400).json({ error: 'Không tìm thấy tệp tải lên.' });
   }
 
+  const sessionId = getSessionId(req);
   const docId = `doc-${uuidv4().substring(0, 8)}`;
   const workflow: DocumentWorkflowState = {
     id: docId,
@@ -210,11 +309,12 @@ app.post('/api/documents/upload', upload.single('file'), (req: Request, res: Res
     riskFindings: [],
     proposedActions: [],
     verificationEvents: [],
+    sessionId,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
 
-  docRepository.save(workflow);
+  docRepository.save(workflow, sessionId);
 
   auditService.record({
     actor: 'user',
@@ -225,6 +325,7 @@ app.post('/api/documents/upload', upload.single('file'), (req: Request, res: Res
     documentVersion: 1,
     status: 'SUCCESS',
     details: { filename: req.file.originalname, size: req.file.size, mimeType: req.file.mimetype },
+    sessionId,
   });
 
   res.json(workflow);
@@ -237,6 +338,7 @@ const activeExtractions = new Set<string>();
 app.post('/api/documents/:id/extract', async (req: Request, res: Response) => {
   const { id } = req.params;
   const { mode = 'REPLAY', scenarioType } = req.body;
+  const sessionId = getSessionId(req);
 
   // FIX 3: Backend protection against concurrent extraction requests for the same workflow
   if (activeExtractions.has(id)) {
@@ -246,7 +348,7 @@ app.post('/api/documents/:id/extract', async (req: Request, res: Response) => {
     });
   }
 
-  const workflow = docRepository.findById(id);
+  const workflow = docRepository.findById(id, sessionId);
   if (!workflow) {
     return res.status(404).json({ error: 'Không tìm thấy chứng từ.' });
   }
@@ -257,6 +359,27 @@ app.post('/api/documents/:id/extract', async (req: Request, res: Response) => {
       error: 'Chứng từ đã được xác thực ở Cổng 1. Không thể trích xuất lại đè lên dữ liệu đã xác thực.',
       code: 'ALREADY_VERIFIED',
     });
+  }
+
+  // Phase 3: Quota and concurrency limits for live Gemini mode
+  if (mode === 'LIVE') {
+    const quotaUsed = liveExtractionQuotas.get(sessionId) || 0;
+    if (quotaUsed >= MAX_LIVE_EXTRACTIONS_PER_SESSION) {
+      return res.status(429).json({
+        error: `Đã đạt giới hạn tối đa ${MAX_LIVE_EXTRACTIONS_PER_SESSION} lượt trích xuất Gemini trực tiếp cho phiên thử nghiệm này. Vui lòng sử dụng chế độ "Sample Replay" cho kịch bản mẫu.`,
+        code: 'EXTRACTION_QUOTA_EXCEEDED',
+      });
+    }
+
+    if (currentLiveExtractionsCount >= MAX_CONCURRENT_LIVE_EXTRACTIONS) {
+      return res.status(503).json({
+        error: 'Hệ thống đang xử lý tối đa số lượng trích xuất AI đồng thời. Vui lòng thử lại sau vài giây.',
+        code: 'CONCURRENT_EXTRACTION_LIMIT',
+      });
+    }
+
+    currentLiveExtractionsCount++;
+    liveExtractionQuotas.set(sessionId, quotaUsed + 1);
   }
 
   activeExtractions.add(id);
@@ -270,6 +393,7 @@ app.post('/api/documents/:id/extract', async (req: Request, res: Response) => {
     documentVersion: workflow.version,
     status: 'INFO',
     details: { mode, scenarioType },
+    sessionId,
   });
 
   try {
@@ -293,7 +417,7 @@ app.post('/api/documents/:id/extract', async (req: Request, res: Response) => {
     }
 
     // Version conflict guard: ensure state wasn't updated to newer version while extraction was in-flight
-    const currentWf = docRepository.findById(id);
+    const currentWf = docRepository.findById(id, sessionId);
     if (!currentWf) {
       return res.status(404).json({ error: 'Chứng từ đã bị xóa trong quá trình trích xuất.' });
     }
@@ -313,10 +437,10 @@ app.post('/api/documents/:id/extract', async (req: Request, res: Response) => {
     workflow.historicalMatches = matches;
 
     // Run preliminary risk calculations (exclude self from duplicate check)
-    const findings = riskEngine.evaluate(extracted, matches, docRepository.getExistingDocuments(id));
+    const findings = riskEngine.evaluate(extracted, matches, docRepository.getExistingDocuments(id, sessionId));
     workflow.riskFindings = findings;
 
-    docRepository.save(workflow);
+    docRepository.save(workflow, sessionId);
 
     auditService.record({
       actor: 'system',
@@ -327,12 +451,13 @@ app.post('/api/documents/:id/extract', async (req: Request, res: Response) => {
       documentVersion: workflow.version,
       status: 'SUCCESS',
       details: { supplier: extracted.supplierName, totalAmount: extracted.totalAmount },
+      sessionId,
     });
 
     res.json(workflow);
   } catch (err: any) {
     workflow.gateStatuses[1] = 'FAILED';
-    docRepository.save(workflow);
+    docRepository.save(workflow, sessionId);
 
     auditService.record({
       actor: 'system',
@@ -343,17 +468,24 @@ app.post('/api/documents/:id/extract', async (req: Request, res: Response) => {
       documentVersion: workflow.version,
       status: 'ERROR',
       details: { error: err.message },
+      sessionId,
     });
 
-    res.status(500).json({ error: err.message, workflowId: workflow.id });
+    const isQuotaErr = err.message?.includes('Resource Exhausted') || err.message?.includes('Rate Limit') || err.message?.includes('429');
+    const statusCode = isQuotaErr ? 429 : 500;
+    res.status(statusCode).json({ error: err.message, workflowId: workflow.id, code: isQuotaErr ? 'AI_QUOTA_EXHAUSTED' : 'EXTRACTION_ERROR' });
   } finally {
     activeExtractions.delete(id);
+    if (mode === 'LIVE') {
+      currentLiveExtractionsCount = Math.max(0, currentLiveExtractionsCount - 1);
+    }
   }
 });
 
 // 5. Golden Demo Scenarios Launcher (One-Click)
-app.post('/api/demo/scenario/:type', (_req: Request, res: Response) => {
-  const { type } = _req.params; // SCENARIO_A | SCENARIO_B | SCENARIO_C
+app.post('/api/demo/scenario/:type', (req: Request, res: Response) => {
+  const { type } = req.params; // SCENARIO_A | SCENARIO_B | SCENARIO_C
+  const sessionId = getSessionId(req);
 
   let fixture: ExtractedDocumentData;
   let filename: string;
@@ -375,7 +507,7 @@ app.post('/api/demo/scenario/:type', (_req: Request, res: Response) => {
 
   const docId = `demo-${type.toLowerCase()}-${Date.now().toString(36)}`;
   const matches = matchingService.matchDocument(fixture);
-  const findings = riskEngine.evaluate(fixture, matches, docRepository.getExistingDocuments(docId));
+  const findings = riskEngine.evaluate(fixture, matches, docRepository.getExistingDocuments(docId, sessionId));
 
   const workflow: DocumentWorkflowState = {
     id: docId,
@@ -398,11 +530,12 @@ app.post('/api/demo/scenario/:type', (_req: Request, res: Response) => {
     proposedActions: [],
     verificationEvents: [],
     isDemoScenario: type as any,
+    sessionId,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
 
-  docRepository.save(workflow);
+  docRepository.save(workflow, sessionId);
 
   auditService.record({
     actor: 'demo-user',
@@ -413,15 +546,17 @@ app.post('/api/demo/scenario/:type', (_req: Request, res: Response) => {
     documentVersion: 1,
     status: 'INFO',
     details: { scenario: type, filename },
+    sessionId,
   });
 
   res.json(workflow);
 });
 
 // 6. Reset Demo State
-app.post('/api/demo/reset', (_req: Request, res: Response) => {
-  docRepository.clear();
-  auditService.clear();
+app.post('/api/demo/reset', (req: Request, res: Response) => {
+  const sessionId = getSessionId(req);
+  docRepository.clear(sessionId);
+  auditService.clear(sessionId);
 
   auditService.record({
     actor: 'demo-user',
@@ -431,20 +566,23 @@ app.post('/api/demo/reset', (_req: Request, res: Response) => {
     entityId: 'soichi-core',
     documentVersion: 1,
     status: 'INFO',
-    details: { timestamp: new Date().toISOString() },
+    details: { timestamp: new Date().toISOString(), sessionId },
+    sessionId,
   });
 
   res.json({ ok: true, message: 'Demo environment reset successfully.' });
 });
 
 // 7. Get All Documents
-app.get('/api/documents', (_req: Request, res: Response) => {
-  res.json(docRepository.findAll());
+app.get('/api/documents', (req: Request, res: Response) => {
+  const sessionId = getSessionId(req);
+  res.json(docRepository.findAll(sessionId));
 });
 
 // 8. Get Single Document State
 app.get('/api/documents/:id', (req: Request, res: Response) => {
-  const workflow = docRepository.findById(req.params.id);
+  const sessionId = getSessionId(req);
+  const workflow = docRepository.findById(req.params.id, sessionId);
   if (!workflow) return res.status(404).json({ error: 'Không tìm thấy chứng từ.' });
   res.json(workflow);
 });
@@ -453,8 +591,9 @@ app.get('/api/documents/:id', (req: Request, res: Response) => {
 app.post('/api/documents/:id/gate1/verify', (req: Request, res: Response) => {
   const { id } = req.params;
   const { updatedData, isEdited = false, actor = 'auditor' } = req.body;
+  const sessionId = getSessionId(req);
 
-  const workflow = docRepository.findById(id);
+  const workflow = docRepository.findById(id, sessionId);
   if (!workflow) return res.status(404).json({ error: 'Không tìm thấy chứng từ.' });
 
   try {
@@ -468,7 +607,7 @@ app.post('/api/documents/:id/gate1/verify', (req: Request, res: Response) => {
     );
 
     // Register verified document for subsequent in-session duplicate checks (FIX H)
-    docRepository.addExistingDocument(validatedData, id);
+    docRepository.addExistingDocument(validatedData, id, sessionId);
 
     // Re-run matching and risk engine based on verified data (exclude self from duplicate check)
     const matches = matchingService.matchDocument(validatedData);
@@ -476,10 +615,10 @@ app.post('/api/documents/:id/gate1/verify', (req: Request, res: Response) => {
     updatedWorkflow.riskFindings = riskEngine.evaluate(
       validatedData,
       matches,
-      docRepository.getExistingDocuments(id)
+      docRepository.getExistingDocuments(id, sessionId)
     );
 
-    docRepository.save(updatedWorkflow);
+    docRepository.save(updatedWorkflow, sessionId);
     res.json({ workflow: updatedWorkflow, invalidated });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -490,8 +629,9 @@ app.post('/api/documents/:id/gate1/verify', (req: Request, res: Response) => {
 app.post('/api/documents/:id/gate2/verify', (req: Request, res: Response) => {
   const { id } = req.params;
   const { matches, actor = 'auditor', notes } = req.body;
+  const sessionId = getSessionId(req);
 
-  const workflow = docRepository.findById(id);
+  const workflow = docRepository.findById(id, sessionId);
   if (!workflow) return res.status(404).json({ error: 'Không tìm thấy chứng từ.' });
 
   try {
@@ -506,11 +646,11 @@ app.post('/api/documents/:id/gate2/verify', (req: Request, res: Response) => {
       updated.riskFindings = riskEngine.evaluate(
         updated.verifiedData,
         updated.historicalMatches,
-        docRepository.getExistingDocuments(id)
+        docRepository.getExistingDocuments(id, sessionId)
       );
     }
 
-    docRepository.save(updated);
+    docRepository.save(updated, sessionId);
     res.json(updated);
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -521,8 +661,9 @@ app.post('/api/documents/:id/gate2/verify', (req: Request, res: Response) => {
 app.post('/api/documents/:id/gate3/verify', (req: Request, res: Response) => {
   const { id } = req.params;
   const { reviews, actor = 'auditor' } = req.body;
+  const sessionId = getSessionId(req);
 
-  const workflow = docRepository.findById(id);
+  const workflow = docRepository.findById(id, sessionId);
   if (!workflow) return res.status(404).json({ error: 'Không tìm thấy chứng từ.' });
 
   try {
@@ -534,7 +675,7 @@ app.post('/api/documents/:id/gate3/verify', (req: Request, res: Response) => {
       updated.proposedActions = proposals;
     }
 
-    docRepository.save(updated);
+    docRepository.save(updated, sessionId);
     res.json(updated);
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -545,13 +686,14 @@ app.post('/api/documents/:id/gate3/verify', (req: Request, res: Response) => {
 app.post('/api/documents/:id/gate4/approve', (req: Request, res: Response) => {
   const { id } = req.params;
   const { approvals, actor = 'manager' } = req.body;
+  const sessionId = getSessionId(req);
 
-  const workflow = docRepository.findById(id);
+  const workflow = docRepository.findById(id, sessionId);
   if (!workflow) return res.status(404).json({ error: 'Không tìm thấy chứng từ.' });
 
   try {
     const updated = verificationService.verifyGate4(workflow, approvals || [], actor);
-    docRepository.save(updated);
+    docRepository.save(updated, sessionId);
     res.json(updated);
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -562,8 +704,9 @@ app.post('/api/documents/:id/gate4/approve', (req: Request, res: Response) => {
 app.post('/api/documents/:id/actions/:actionId/execute', async (req: Request, res: Response) => {
   const { id, actionId } = req.params;
   const { actor = 'operator', liveTokens } = req.body;
+  const sessionId = getSessionId(req);
 
-  const workflow = docRepository.findById(id);
+  const workflow = docRepository.findById(id, sessionId);
   if (!workflow) return res.status(404).json({ error: 'Không tìm thấy chứng từ.' });
 
   const action = workflow.proposedActions.find(a => a.id === actionId);
@@ -574,7 +717,7 @@ app.post('/api/documents/:id/actions/:actionId/execute', async (req: Request, re
   }
 
   const result = await executionService.executeAction(action, workflow.version, actor, liveTokens);
-  docRepository.save(workflow);
+  docRepository.save(workflow, sessionId);
 
   res.json(result);
 });
@@ -582,10 +725,15 @@ app.post('/api/documents/:id/actions/:actionId/execute', async (req: Request, re
 // 14. Audit Logs
 app.get('/api/audit-logs', (req: Request, res: Response) => {
   const { docId } = req.query;
+  const sessionId = getSessionId(req);
   if (docId && typeof docId === 'string') {
-    return res.json(auditService.getLogsForDocument(docId));
+    const wf = docRepository.findById(docId, sessionId);
+    if (!wf) {
+      return res.status(404).json({ error: 'Không tìm thấy chứng từ trong phiên hiện tại.' });
+    }
+    return res.json(auditService.getLogsForDocument(docId, sessionId));
   }
-  res.json(auditService.getLogs());
+  res.json(auditService.getLogs(100, sessionId));
 });
 
 // 15. API 404 Catch-All (FIX O: Structured JSON 404 for any unmatched /api/* route)

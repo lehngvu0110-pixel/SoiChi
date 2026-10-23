@@ -89,17 +89,24 @@ describe('SoiChi AI — Express Server API & Upload Error Handling (FIX I & O)',
 
   // TEST 9E: Re-extracting an already verified document returns 400 ALREADY_VERIFIED
   it('TEST 9E: Extracting a document already verified at Gate 1 is rejected with 400 ALREADY_VERIFIED', async () => {
+    const testSession = 'sess_test_endpoints_9e';
+    const authHeaders = { 'x-session-id': testSession };
+
     // 1. Upload
     const form = new FormData();
     const pdfBlob = new Blob(['%PDF-1.4 mock content'], { type: 'application/pdf' });
     form.append('file', pdfBlob, 'invoice-verified-guard.pdf');
-    const uploadRes = await fetch(`${baseUrl}/api/documents/upload`, { method: 'POST', body: form });
+    const uploadRes = await fetch(`${baseUrl}/api/documents/upload`, { 
+      method: 'POST', 
+      headers: authHeaders,
+      body: form 
+    });
     const wf = await uploadRes.json();
 
     // 2. Extract
     const extRes = await fetch(`${baseUrl}/api/documents/${wf.id}/extract`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: 'REPLAY', scenarioType: 'SCENARIO_A' }),
     });
     expect(extRes.status).toBe(200);
@@ -108,7 +115,7 @@ describe('SoiChi AI — Express Server API & Upload Error Handling (FIX I & O)',
     // 3. Verify Gate 1
     const verifyRes = await fetch(`${baseUrl}/api/documents/${wf.id}/gate1/verify`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({ updatedData: extractedWf.extractedData, actor: 'auditor-1' }),
     });
     expect(verifyRes.status).toBe(200);
@@ -116,7 +123,7 @@ describe('SoiChi AI — Express Server API & Upload Error Handling (FIX I & O)',
     // 4. Attempt re-extraction on verified document
     const reExtRes = await fetch(`${baseUrl}/api/documents/${wf.id}/extract`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: 'REPLAY' }),
     });
     expect(reExtRes.status).toBe(400);

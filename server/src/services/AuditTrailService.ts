@@ -27,27 +27,37 @@ export class AuditTrailService {
     documentVersion: number;
     status: 'SUCCESS' | 'WARNING' | 'ERROR' | 'INFO';
     details: Record<string, any>;
+    sessionId?: string;
   }): AuditLogEvent {
     const event: AuditLogEvent = {
       id: `audit-${uuidv4().substring(0, 8)}`,
       timestamp: new Date().toISOString(),
+      sessionId: params.sessionId,
       ...params,
     };
     this.logs.unshift(event);
     return event;
   }
 
-  public getLogs(limit = 100): AuditLogEvent[] {
-    return this.logs.slice(0, limit);
+  public getLogs(limit = 100, sessionId?: string): AuditLogEvent[] {
+    const filtered = sessionId && sessionId !== 'all'
+      ? this.logs.filter((l) => l.sessionId === sessionId)
+      : this.logs;
+    return filtered.slice(0, limit);
   }
 
-  public getLogsForDocument(docId: string): AuditLogEvent[] {
+  public getLogsForDocument(docId: string, sessionId?: string): AuditLogEvent[] {
     return this.logs.filter(
-      (l) => l.entityId === docId || (l.details && l.details.documentId === docId)
+      (l) => (l.entityId === docId || (l.details && l.details.documentId === docId)) &&
+             (!sessionId || sessionId === 'all' || l.sessionId === sessionId)
     );
   }
 
-  public clear(): void {
-    this.logs = [];
+  public clear(sessionId?: string): void {
+    if (sessionId && sessionId !== 'all') {
+      this.logs = this.logs.filter((l) => l.sessionId !== sessionId);
+    } else {
+      this.logs = [];
+    }
   }
 }

@@ -26,7 +26,11 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const toggleLang = () => {
-    setLang(lang === 'vi' ? 'en' : 'vi');
+    setLangState((prev) => {
+      const next: Language = prev === 'vi' ? 'en' : 'vi';
+      localStorage.setItem('soichi_lang', next);
+      return next;
+    });
   };
 
   const t = lang === 'vi' ? vi : en;

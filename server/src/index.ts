@@ -30,6 +30,7 @@ import {
 dotenv.config();
 
 const app = express();
+app.set('trust proxy', 1); // Respect Render / reverse proxy X-Forwarded-For headers
 const PORT = process.env.PORT || 5000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
 
@@ -54,23 +55,59 @@ interface RateLimitBucket {
   count: number;
   resetAt: number;
 }
-const apiRateLimits = new Map<string, RateLimitBucket>();
-const liveExtractionQuotas = new Map<string, number>();
+interface HourlyQuotaBucket {
+  count: number;
+  resetAt: number;
+}
+
+const apiSessionRateLimits = new Map<string, RateLimitBucket>();
+const apiIpRateLimits = new Map<string, RateLimitBucket>();
+const liveExtractionSessionQuotas = new Map<string, number>();
+const liveExtractionIpQuotas = new Map<string, HourlyQuotaBucket>();
+
+const MAX_REQUESTS_PER_MINUTE_PER_SESSION = 120;
+const MAX_REQUESTS_PER_MINUTE_PER_IP = 180;
 const MAX_LIVE_EXTRACTIONS_PER_SESSION = 10;
+const MAX_LIVE_EXTRACTIONS_PER_IP_HOURLY = 15;
+const MAX_SYSTEM_LIVE_EXTRACTIONS_HOURLY = 60;
 const MAX_CONCURRENT_LIVE_EXTRACTIONS = 3;
+
+let systemLiveExtractionsHourly: HourlyQuotaBucket = {
+  count: 0,
+  resetAt: Date.now() + 60 * 60 * 1000,
+};
 let currentLiveExtractionsCount = 0;
 
-// Periodic cleanup of abandoned demo sessions (every 30 minutes)
+// Periodic cleanup of abandoned demo sessions & expired rate limit entries (every 30 minutes)
 setInterval(() => {
   const cleaned = docRepository.cleanupAbandonedSessions(2 * 60 * 60 * 1000);
+  const now = Date.now();
+  for (const [key, b] of apiSessionRateLimits.entries()) {
+    if (now > b.resetAt) apiSessionRateLimits.delete(key);
+  }
+  for (const [key, b] of apiIpRateLimits.entries()) {
+    if (now > b.resetAt) apiIpRateLimits.delete(key);
+  }
+  for (const [key, q] of liveExtractionIpQuotas.entries()) {
+    if (now > q.resetAt) liveExtractionIpQuotas.delete(key);
+  }
   if (cleaned > 0) {
-    console.log(`[CLEANUP] Purged ${cleaned} abandoned demo sessions.`);
+    console.log(`[CLEANUP] Purged ${cleaned} abandoned demo sessions and expired rate limit buckets.`);
   }
 }, 30 * 60 * 1000).unref();
 
 // Validates session ID format: strictly alphanumeric, hyphen or underscore, 8 to 128 characters
 export function isValidSessionId(id: string): boolean {
   return typeof id === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(id.trim());
+}
+
+// Client IP resolver helper
+export function getClientIp(req: Request): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.length > 0) {
+    return forwarded.split(',')[0].trim();
+  }
+  return req.ip || req.socket.remoteAddress || '127.0.0.1';
 }
 
 // Session resolution and security middleware
@@ -126,17 +163,34 @@ function sessionSecurityMiddleware(req: Request, res: Response, next: NextFuncti
 
   // Apply per-session rate limiting (120 req / minute)
   const now = Date.now();
-  let bucket = apiRateLimits.get(sessionId);
-  if (!bucket || now > bucket.resetAt) {
-    bucket = { count: 1, resetAt: now + 60000 };
-    apiRateLimits.set(sessionId, bucket);
+  let sessionBucket = apiSessionRateLimits.get(sessionId);
+  if (!sessionBucket || now > sessionBucket.resetAt) {
+    sessionBucket = { count: 1, resetAt: now + 60000 };
+    apiSessionRateLimits.set(sessionId, sessionBucket);
   } else {
-    bucket.count++;
-    if (bucket.count > 120) {
+    sessionBucket.count++;
+    if (sessionBucket.count > MAX_REQUESTS_PER_MINUTE_PER_SESSION) {
       return res.status(429).json({
         error: 'Tần suất gửi yêu cầu quá nhanh từ phiên này. Vui lòng chờ ít giây trước khi thử lại.',
         code: 'RATE_LIMIT_EXCEEDED',
-        retryAfterMs: Math.max(0, bucket.resetAt - now),
+        retryAfterMs: Math.max(0, sessionBucket.resetAt - now),
+      });
+    }
+  }
+
+  // Apply per-IP rate limiting (180 req / minute across sessions to prevent rotation abuse)
+  const clientIp = getClientIp(req);
+  let ipBucket = apiIpRateLimits.get(clientIp);
+  if (!ipBucket || now > ipBucket.resetAt) {
+    ipBucket = { count: 1, resetAt: now + 60000 };
+    apiIpRateLimits.set(clientIp, ipBucket);
+  } else {
+    ipBucket.count++;
+    if (ipBucket.count > MAX_REQUESTS_PER_MINUTE_PER_IP) {
+      return res.status(429).json({
+        error: 'Tần suất gửi yêu cầu quá nhanh từ địa chỉ IP này. Vui lòng chờ ít giây trước khi thử lại.',
+        code: 'IP_RATE_LIMIT_EXCEEDED',
+        retryAfterMs: Math.max(0, ipBucket.resetAt - now),
       });
     }
   }
@@ -361,25 +415,60 @@ app.post('/api/documents/:id/extract', async (req: Request, res: Response) => {
     });
   }
 
-  // Phase 3: Quota and concurrency limits for live Gemini mode
+  // Phase 3: Multi-tier Quota and concurrency limits for live Gemini mode
   if (mode === 'LIVE') {
-    const quotaUsed = liveExtractionQuotas.get(sessionId) || 0;
-    if (quotaUsed >= MAX_LIVE_EXTRACTIONS_PER_SESSION) {
+    const clientIp = getClientIp(req);
+    const now = Date.now();
+
+    // Tier 1: Per-Session Quota Check
+    const sessionQuotaUsed = liveExtractionSessionQuotas.get(sessionId) || 0;
+    if (sessionQuotaUsed >= MAX_LIVE_EXTRACTIONS_PER_SESSION) {
       return res.status(429).json({
-        error: `Đã đạt giới hạn tối đa ${MAX_LIVE_EXTRACTIONS_PER_SESSION} lượt trích xuất Gemini trực tiếp cho phiên thử nghiệm này. Vui lòng sử dụng chế độ "Sample Replay" cho kịch bản mẫu.`,
+        error: `Đã đạt giới hạn tối đa ${MAX_LIVE_EXTRACTIONS_PER_SESSION} lượt trích xuất Gemini trực tiếp cho phiên này. Bạn có thể tiếp tục sử dụng chế độ "Sample Replay" để trải nghiệm đầy đủ quy trình Golden Demo.`,
         code: 'EXTRACTION_QUOTA_EXCEEDED',
+        fallbackMode: 'REPLAY',
       });
     }
 
+    // Tier 2: Per-IP Hourly Quota Check (Prevents quota exhaustion via session rotation)
+    let ipQuota = liveExtractionIpQuotas.get(clientIp);
+    if (!ipQuota || now > ipQuota.resetAt) {
+      ipQuota = { count: 0, resetAt: now + 60 * 60 * 1000 };
+      liveExtractionIpQuotas.set(clientIp, ipQuota);
+    }
+    if (ipQuota.count >= MAX_LIVE_EXTRACTIONS_PER_IP_HOURLY) {
+      return res.status(429).json({
+        error: `Địa chỉ IP đã đạt giới hạn tối đa ${MAX_LIVE_EXTRACTIONS_PER_IP_HOURLY} lượt gọi Gemini trực tiếp mỗi giờ để bảo vệ hạ tầng demo. Vui lòng chuyển sang chế độ "Sample Replay" để tiếp tục trải nghiệm không gián đoạn.`,
+        code: 'IP_AI_QUOTA_EXHAUSTED',
+        fallbackMode: 'REPLAY',
+      });
+    }
+
+    // Tier 3: System-wide Hourly Quota Check (Prevents global API quota drainage)
+    if (now > systemLiveExtractionsHourly.resetAt) {
+      systemLiveExtractionsHourly = { count: 0, resetAt: now + 60 * 60 * 1000 };
+    }
+    if (systemLiveExtractionsHourly.count >= MAX_SYSTEM_LIVE_EXTRACTIONS_HOURLY) {
+      return res.status(429).json({
+        error: 'Hệ thống đã đạt giới hạn hạn ngạch Gemini toàn hệ thống cho giờ này. Vui lòng trải nghiệm quy trình thẩm tra bằng chế độ "Sample Replay".',
+        code: 'SYSTEM_AI_QUOTA_EXHAUSTED',
+        fallbackMode: 'REPLAY',
+      });
+    }
+
+    // Tier 4: Global Concurrency Check
     if (currentLiveExtractionsCount >= MAX_CONCURRENT_LIVE_EXTRACTIONS) {
       return res.status(503).json({
-        error: 'Hệ thống đang xử lý tối đa số lượng trích xuất AI đồng thời. Vui lòng thử lại sau vài giây.',
+        error: 'Hệ thống đang xử lý tối đa số lượng trích xuất AI đồng thời. Vui lòng thử lại sau vài giây hoặc chọn chế độ Sample Replay.',
         code: 'CONCURRENT_EXTRACTION_LIMIT',
+        fallbackMode: 'REPLAY',
       });
     }
 
     currentLiveExtractionsCount++;
-    liveExtractionQuotas.set(sessionId, quotaUsed + 1);
+    liveExtractionSessionQuotas.set(sessionId, sessionQuotaUsed + 1);
+    ipQuota.count++;
+    systemLiveExtractionsHourly.count++;
   }
 
   activeExtractions.add(id);
@@ -471,9 +560,19 @@ app.post('/api/documents/:id/extract', async (req: Request, res: Response) => {
       sessionId,
     });
 
-    const isQuotaErr = err.message?.includes('Resource Exhausted') || err.message?.includes('Rate Limit') || err.message?.includes('429');
+    const isQuotaErr = err.message?.includes('Resource Exhausted') || 
+                       err.message?.includes('Rate Limit') || 
+                       err.message?.includes('429') ||
+                       err.message?.includes('quota');
     const statusCode = isQuotaErr ? 429 : 500;
-    res.status(statusCode).json({ error: err.message, workflowId: workflow.id, code: isQuotaErr ? 'AI_QUOTA_EXHAUSTED' : 'EXTRACTION_ERROR' });
+    res.status(statusCode).json({ 
+      error: isQuotaErr 
+        ? 'Gemini API hiện đang quá tải hoặc tạm thời hết hạn ngạch. Bạn có thể tiếp tục trải nghiệm toàn bộ quy trình Golden Demo bằng chế độ "Sample Replay".'
+        : err.message, 
+      workflowId: workflow.id, 
+      code: isQuotaErr ? 'AI_QUOTA_EXHAUSTED' : 'EXTRACTION_ERROR',
+      fallbackMode: 'REPLAY',
+    });
   } finally {
     activeExtractions.delete(id);
     if (mode === 'LIVE') {

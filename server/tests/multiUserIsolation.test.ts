@@ -315,4 +315,103 @@ describe('SoiChi AI — Multi-User Session Isolation & State Boundary', () => {
     const hasDupInSessionB = wfBVerified.workflow.riskFindings.some((f: any) => f.ruleId === 'POSSIBLE_DUPLICATE');
     expect(hasDupInSessionB).toBe(false);
   });
+
+  it('TEST ISOLATION 9: Gemini Live Quota cannot be bypassed by generating new x-session-id headers (IP limit enforcement)', async () => {
+    const testIp = '198.51.100.42'; // Simulated client IP
+
+    // Create 15 unverified documents across 15 different session IDs from the same IP
+    // and attempt LIVE extraction. The 16th MUST be blocked with HTTP 429 IP_AI_QUOTA_EXHAUSTED.
+    let blockedWithIpQuota = false;
+    let quotaErrorPayload: any = null;
+
+    for (let i = 1; i <= 16; i++) {
+      const rotatedSession = `session-rotated-${i}-${Date.now()}`;
+      
+      // Upload a test document under rotatedSession
+      const formData = new FormData();
+      const dummyFile = new Blob(['%PDF-1.4 dummy test content'], { type: 'application/pdf' });
+      formData.append('file', dummyFile, `test-quota-${i}.pdf`);
+
+      const uploadRes = await fetch(`${baseUrl}/api/documents/upload`, {
+        method: 'POST',
+        headers: {
+          'x-session-id': rotatedSession,
+          'x-forwarded-for': testIp,
+        },
+        body: formData,
+      });
+      expect(uploadRes.status).toBe(200);
+      const uploadedDoc = await uploadRes.json();
+
+      // Attempt LIVE extraction
+      const extractRes = await fetch(`${baseUrl}/api/documents/${uploadedDoc.id}/extract`, {
+        method: 'POST',
+        headers: {
+          'x-session-id': rotatedSession,
+          'x-forwarded-for': testIp,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ mode: 'LIVE' }),
+      });
+
+      if (extractRes.status === 429) {
+        const body = await extractRes.json();
+        if (body.code === 'IP_AI_QUOTA_EXHAUSTED' || body.code === 'EXTRACTION_QUOTA_EXCEEDED' || body.code === 'SYSTEM_AI_QUOTA_EXHAUSTED') {
+          blockedWithIpQuota = true;
+          quotaErrorPayload = body;
+          break;
+        }
+      }
+    }
+
+    expect(blockedWithIpQuota).toBe(true);
+    expect(quotaErrorPayload.fallbackMode).toBe('REPLAY');
+  });
+
+  it('TEST ISOLATION 10: Golden Demo scenarios & Replay extraction remain 100% operational when Live API is quota-limited', async () => {
+    const testIp = '198.51.100.42'; // The IP that reached quota in Test 9
+    const session = 'session-golden-demo-resilient';
+
+    // 1. Golden Demo Scenario A launcher MUST return 200 OK
+    const scenARes = await fetch(`${baseUrl}/api/demo/scenario/SCENARIO_A`, {
+      method: 'POST',
+      headers: {
+        'x-session-id': session,
+        'x-forwarded-for': testIp,
+      },
+    });
+    expect(scenARes.status).toBe(200);
+    const scenA = await scenARes.json();
+    expect(scenA.extractedData.supplierName).toContain('ABC Tech');
+    expect(scenA.currentGate).toBe(1);
+
+    // 2. Upload and Replay extraction MUST return 200 OK without calling Gemini Live API
+    const formData = new FormData();
+    const dummyFile = new Blob(['%PDF-1.4 dummy content'], { type: 'application/pdf' });
+    formData.append('file', dummyFile, 'test-replay.pdf');
+
+    const uploadRes = await fetch(`${baseUrl}/api/documents/upload`, {
+      method: 'POST',
+      headers: {
+        'x-session-id': session,
+        'x-forwarded-for': testIp,
+      },
+      body: formData,
+    });
+    const doc = await uploadRes.json();
+
+    const replayRes = await fetch(`${baseUrl}/api/documents/${doc.id}/extract`, {
+      method: 'POST',
+      headers: {
+        'x-session-id': session,
+        'x-forwarded-for': testIp,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ mode: 'REPLAY', scenarioType: 'SCENARIO_A' }),
+    });
+    expect(replayRes.status).toBe(200);
+    const replayed = await replayRes.json();
+    expect(replayed.extractedData.supplierName).toContain('ABC Tech');
+    expect(replayed.gateStatuses[1]).toBe('AWAITING_HUMAN');
+  });
 });

@@ -1,4 +1,3 @@
-import crypto from 'crypto';
 import { 
   DocumentWorkflowState, 
   ExtractedDocumentData, 
@@ -8,6 +7,7 @@ import {
 } from '@soichi/shared';
 import { AuditTrailService } from './AuditTrailService.js';
 import { v4 as uuidv4 } from 'uuid';
+import { computeDataHash, computeCanonicalDataHash } from '../utils/hashUtils.js';
 
 export class HumanVerificationService {
   private auditService: AuditTrailService;
@@ -17,16 +17,15 @@ export class HumanVerificationService {
   }
 
   /**
-   * Calculate a deterministic SHA256 hash of document financial payload.
+   * Calculate a deterministic SHA256 hash of document payload.
    */
   public computeDataHash(data: any): string {
-    const stringified = JSON.stringify(data, Object.keys(data || {}).sort());
-    return crypto.createHash('sha256').update(stringified).digest('hex').substring(0, 16);
+    return computeDataHash(data);
   }
 
   /**
    * GATE 1: Verify or update extracted data.
-   * If edited, automatically invalidates subsequent gates and increments version.
+   * Only increments version and invalidates subsequent gates if canonical financial data actually changes.
    */
   public verifyGate1(
     workflow: DocumentWorkflowState,
@@ -36,8 +35,16 @@ export class HumanVerificationService {
   ): { workflow: DocumentWorkflowState; invalidated: boolean } {
     let invalidated = false;
 
-    // Check if data actually changed or user specifically edited
-    if (isEdited || workflow.version > 1) {
+    // Compare canonical business data hashes rather than trusting client flags
+    const previousData = workflow.verifiedData || workflow.extractedData;
+    const previousHash = previousData ? computeCanonicalDataHash(previousData) : null;
+    const currentHash = computeCanonicalDataHash(updatedData);
+
+    const isAlreadyVerified = workflow.gateStatuses[1] === 'VERIFIED';
+    const hasCanonicalDataChanged = previousHash === null ? true : previousHash !== currentHash;
+
+    // Only invalidate downstream gates and bump version if previously verified AND financial data changed
+    if (isAlreadyVerified && hasCanonicalDataChanged) {
       workflow.version += 1;
       invalidated = true;
 
@@ -46,7 +53,7 @@ export class HumanVerificationService {
       workflow.gateStatuses[3] = 'NOT_STARTED';
       workflow.gateStatuses[4] = 'NOT_STARTED';
 
-      // Clear or invalidate downstream proposals and approvals
+      // Reset downstream proposals and approvals
       workflow.proposedActions = workflow.proposedActions.map(action => ({
         ...action,
         approvalStatus: 'PENDING',
@@ -67,7 +74,9 @@ export class HumanVerificationService {
 
     workflow.verifiedData = updatedData;
     workflow.gateStatuses[1] = 'VERIFIED';
-    workflow.currentGate = 2; // Advance to Gate 2
+    if (workflow.currentGate < 2) {
+      workflow.currentGate = 2; // Advance to Gate 2 if not further
+    }
 
     const dataHash = this.computeDataHash(updatedData);
     const event: VerificationEvent = {
@@ -78,7 +87,9 @@ export class HumanVerificationService {
       timestamp: new Date().toISOString(),
       documentVersion: workflow.version,
       dataHash,
-      notes: isEdited ? 'Đã hiệu chỉnh và xác nhận thông tin Cổng 1' : 'Xác nhận thông tin trích xuất nguyên bản',
+      notes: (hasCanonicalDataChanged || isEdited) 
+        ? 'Đã hiệu chỉnh và xác nhận thông tin Cổng 1' 
+        : 'Xác nhận thông tin trích xuất nguyên bản',
     };
     workflow.verificationEvents.push(event);
 
@@ -215,10 +226,11 @@ export class HumanVerificationService {
 
     for (const app of actionApprovals) {
       const action = workflow.proposedActions.find(a => a.id === app.id);
-      if (action) {
-        action.approvalStatus = app.approved ? 'APPROVED' : 'REJECTED';
-        action.approvedVersion = workflow.version;
+      if (!action) {
+        throw new Error(`Hành động với ID "${app.id}" không tồn tại hoặc đã bị hủy hiệu lực do dữ liệu thay đổi.`);
       }
+      action.approvalStatus = app.approved ? 'APPROVED' : 'REJECTED';
+      action.approvedVersion = workflow.version;
     }
 
     const anyApproved = workflow.proposedActions.some(a => a.approvalStatus === 'APPROVED');

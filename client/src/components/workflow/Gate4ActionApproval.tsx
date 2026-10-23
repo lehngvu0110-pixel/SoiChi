@@ -138,6 +138,17 @@ export const Gate4ActionApproval: React.FC<Gate4ActionApprovalProps> = ({
                   </div>
                 </div>
 
+                {/* Reapproval Feedback Alert (FIX 1) */}
+                {action.reapprovalRequired && (
+                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <strong className="font-semibold block">Yêu cầu phê duyệt lại</strong>
+                      <span>{action.reapprovalReason || 'Dữ liệu hoặc nội dung hành động đã thay đổi so với bản phê duyệt trước.'}</span>
+                    </div>
+                  </div>
+                )}
+
                 {/* Payload Content Preview */}
                 <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2">
                   {action.actionType === 'GMAIL_DRAFT' && (

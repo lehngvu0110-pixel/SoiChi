@@ -23,9 +23,11 @@ export const DEFAULT_RISK_CONFIG: RiskEngineConfig = {
 
 export class FinancialRiskEngine {
   private config: RiskEngineConfig;
+  private nowFn: () => Date;
 
-  constructor(config: Partial<RiskEngineConfig> = {}) {
+  constructor(config: Partial<RiskEngineConfig> = {}, nowFn: () => Date = () => new Date()) {
     this.config = { ...DEFAULT_RISK_CONFIG, ...config };
+    this.nowFn = nowFn;
   }
 
   /**
@@ -256,6 +258,7 @@ export class FinancialRiskEngine {
 
   /**
    * RULE 3: Arithmetic Consistency Check (Line items, Subtotal, VAT, Grand total)
+   * FIX 5: Distinguishes between actual arithmetic errors and missing/ambiguous VAT declarations.
    */
   public evaluateArithmetic(doc: ExtractedDocumentData): RiskFinding[] {
     const findings: RiskFinding[] = [];
@@ -263,6 +266,7 @@ export class FinancialRiskEngine {
     let computedSubtotal = new Decimal(0);
     let hasLineMismatch = false;
     const lineDiscrepancies: string[] = [];
+    const missingVatItems: ExtractedLineItem[] = [];
 
     // Check each line item: quantity * unitPrice - discount = lineTotal
     for (const item of doc.lineItems) {
@@ -278,6 +282,12 @@ export class FinancialRiskEngine {
           `Item "${item.description}": ${q} x ${p} - ${d} = ${expectedLine.toNumber().toLocaleString('vi-VN')} != stated ${actualLine.toNumber().toLocaleString('vi-VN')}`
         );
       }
+
+      // Check for missing or ambiguous VAT rate
+      if (item.vatRate === undefined || item.vatRate === null) {
+        missingVatItems.push(item);
+      }
+
       computedSubtotal = computedSubtotal.plus(actualLine);
     }
 
@@ -289,6 +299,7 @@ export class FinancialRiskEngine {
     const subtotalDiff = computedSubtotal.minus(statedSubtotal).abs();
     const totalDiff = expectedTotal.minus(statedTotal).abs();
 
+    // 1. Genuine Arithmetic Discrepancy (AMOUNT_MISMATCH)
     if (hasLineMismatch || subtotalDiff.greaterThan(1) || totalDiff.greaterThan(1)) {
       findings.push({
         id: `risk-arithmetic-${doc.documentNumber}`,
@@ -318,6 +329,35 @@ export class FinancialRiskEngine {
         explanationVi: `Số liệu số học trên chứng từ không khớp. Tổng cộng các dòng hàng là ${computedSubtotal.toNumber().toLocaleString('vi-VN')} đ (ghi nhận ${statedSubtotal.toNumber().toLocaleString('vi-VN')} đ). Tổng thanh toán ghi ${statedTotal.toNumber().toLocaleString('vi-VN')} đ khác tiền hàng + thuế (${expectedTotal.toNumber().toLocaleString('vi-VN')} đ).`,
         suggestedAction: 'Edit line items in Gate 1 to match official tax invoice values.',
         suggestedActionVi: 'Hiệu chỉnh lại các dòng hàng hóa tại Cổng 1 cho đúng với hóa đơn gốc của cơ quan thuế.',
+        reviewStatus: 'PENDING',
+      });
+    }
+
+    // 2. Missing or Ambiguous VAT Information (MISSING_VAT_INFO)
+    // FIX 5: Separated from arithmetic errors — this is a data quality and compliance issue
+    if (missingVatItems.length > 0) {
+      findings.push({
+        id: `risk-missing-vat-${doc.documentNumber}`,
+        ruleId: 'MISSING_VAT_INFO',
+        severity: 'MEDIUM',
+        title: 'Missing or Ambiguous VAT Rate Declaration',
+        titleVi: 'Chưa xác định mức thuế suất VAT trên chứng từ',
+        evidence: {
+          itemsCount: missingVatItems.length,
+          items: missingVatItems.map(i => ({ id: i.id, description: i.description, lineTotal: i.lineTotal })),
+        },
+        calculation: {
+          formula: 'Check(item.vatRate != null)',
+          inputs: {
+            totalItems: doc.lineItems.length,
+            missingVatCount: missingVatItems.length,
+          },
+          result: 'MISSING_VAT_DECLARATION',
+        },
+        explanation: `Line items do not declare an explicit VAT rate (${missingVatItems.map(i => i.description).join(', ')}). Under Vietnamese invoice regulations (Nghị định 123/2020/NĐ-CP), valid invoices must declare explicit tax rates (0%, 5%, 8%, or 10%).`,
+        explanationVi: `Có ${missingVatItems.length} sản phẩm chưa ghi rõ mức thuế suất VAT (${missingVatItems.map(i => i.description).join(', ')}). Theo Nghị định 123/2020/NĐ-CP, hóa đơn hợp lệ cần ghi rõ thuế suất cụ thể (0%, 5%, 8%, hoặc 10%) để phục vụ khấu trừ thuế hợp lệ.`,
+        suggestedAction: 'Verify tax rate on original e-invoice and specify VAT rate in Gate 1.',
+        suggestedActionVi: 'Kiểm tra hóa đơn điện tử gốc và nhập chính xác thuế suất VAT tại Cổng 1.',
         reviewStatus: 'PENDING',
       });
     }
@@ -364,22 +404,52 @@ export class FinancialRiskEngine {
 
   /**
    * RULE 5: Approaching Payment Deadline Check
+   * FIX 7: Calculates days using local calendar dates in the configured timezone (Asia/Ho_Chi_Minh),
+   * correctly handling UTC midnight and Vietnamese midnight boundary transitions.
    */
   public evaluateDeadline(doc: ExtractedDocumentData): RiskFinding[] {
     const findings: RiskFinding[] = [];
 
-    if (!doc.dueDate) {
+    if (!doc.dueDate || doc.dueDate.trim() === '') {
       return findings;
     }
 
-    const dueDate = new Date(doc.dueDate);
-    if (isNaN(dueDate.getTime())) {
+    const timezone = this.config.timezone || 'Asia/Ho_Chi_Minh';
+    const now = this.nowFn();
+
+    // Format local calendar date YYYY-MM-DD in the configured timezone
+    const formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const currentLocalDateStr = formatter.format(now);
+
+    // Parse dueDate calendar date string
+    let targetDueDateStr = doc.dueDate.trim();
+    if (targetDueDateStr.includes('T')) {
+      const parsedDate = new Date(targetDueDateStr);
+      if (!isNaN(parsedDate.getTime())) {
+        targetDueDateStr = formatter.format(parsedDate);
+      } else {
+        targetDueDateStr = targetDueDateStr.split('T')[0];
+      }
+    } else if (targetDueDateStr.includes(' ')) {
+      targetDueDateStr = targetDueDateStr.split(' ')[0];
+    }
+
+    const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+    if (!dateRegex.test(targetDueDateStr)) {
       return findings;
     }
 
-    const now = new Date();
-    const diffTime = dueDate.getTime() - now.getTime();
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+    // Compare pure calendar dates
+    const [currY, currM, currD] = currentLocalDateStr.split('-').map(Number);
+    const [targetY, targetM, targetD] = targetDueDateStr.split('-').map(Number);
+    const currUtc = Date.UTC(currY, currM - 1, currD);
+    const targetUtc = Date.UTC(targetY, targetM - 1, targetD);
+    const diffDays = Math.round((targetUtc - currUtc) / (1000 * 60 * 60 * 24));
 
     if (diffDays <= this.config.deadlineWarningDays && diffDays >= 0) {
       findings.push({
@@ -389,20 +459,24 @@ export class FinancialRiskEngine {
         title: `Payment Deadline Approaching (${diffDays} days remaining)`,
         titleVi: `Sắp đến hạn thanh toán (còn ${diffDays} ngày)`,
         evidence: {
-          dueDate: doc.dueDate,
+          dueDate: targetDueDateStr,
+          currentLocalDate: currentLocalDateStr,
           daysRemaining: diffDays,
           thresholdDays: this.config.deadlineWarningDays,
+          timezone,
         },
         calculation: {
-          formula: 'DueDate - CurrentDate (Asia/Ho_Chi_Minh)',
+          formula: `DueDate - CurrentLocalDate (${timezone})`,
           inputs: {
-            dueDate: doc.dueDate,
+            dueDate: targetDueDateStr,
+            currentDate: currentLocalDateStr,
             daysRemaining: diffDays,
+            timezone,
           },
-          result: `${diffDays} days left`,
+          result: `${diffDays} ngày còn lại`,
         },
-        explanation: `Verified payment deadline is ${doc.dueDate}. Only ${diffDays} day(s) remain before potential late-payment interest or supplier penalty.`,
-        explanationVi: `Hạn thanh toán xác thực là ngày ${doc.dueDate}. Chỉ còn ${diffDays} ngày để hoàn tất quy trình phê duyệt và giải ngân, tránh bị phạt chậm trả.`,
+        explanation: `Verified payment deadline is ${targetDueDateStr}. Only ${diffDays} day(s) remain in local timezone (${timezone}) before potential late-payment interest or supplier penalty.`,
+        explanationVi: `Hạn thanh toán xác thực là ngày ${targetDueDateStr}. Chỉ còn ${diffDays} ngày (theo múi giờ ${timezone}) để hoàn tất quy trình phê duyệt và giải ngân, tránh bị phạt chậm trả.`,
         suggestedAction: 'Schedule Google Calendar reminder and prioritize approval workflow.',
         suggestedActionVi: 'Tạo lịch nhắc nhở Google Calendar và ưu tiên xử lý phê duyệt.',
         reviewStatus: 'PENDING',

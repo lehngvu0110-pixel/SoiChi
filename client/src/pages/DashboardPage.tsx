@@ -40,12 +40,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onOpenDemo }) => {
   const navigate = useNavigate();
 
   const [metrics, setMetrics] = useState<DashboardMetrics>({
-    totalDocuments: 3,
-    awaitingVerification: 1,
-    riskFindingsCount: 2,
-    pendingApprovals: 1,
-    potentialExposureVnd: 2760000,
-    completedActions: 2,
+    totalDocuments: 0,
+    awaitingVerification: 0,
+    riskFindingsCount: 0,
+    pendingApprovals: 0,
+    potentialExposureVnd: 0,
+    completedActions: 0,
     isDemoMode: true,
   });
 
@@ -70,19 +70,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onOpenDemo }) => {
     loadData();
   }, []);
 
-  // Demo Spending Distribution Chart Data
-  const spendingData = [
-    { name: 'Thiết bị mạng & IT', value: 14036000, color: '#0D9488' },
-    { name: 'Văn phòng phẩm', value: 6480000, color: '#0F172A' },
-    { name: 'Dịch vụ phần mềm', value: 3500000, color: '#F59E0B' },
-  ];
-
-  const riskData = [
-    { name: 'Nghiêm trọng (Critical)', count: 1, color: '#EF4444' },
-    { name: 'Cao (High)', count: 1, color: '#F59E0B' },
-    { name: 'Trung bình (Medium)', count: 0, color: '#3B82F6' },
-    { name: 'Bình thường (Info)', count: 2, color: '#10B981' },
-  ];
+  // Use dynamic spending and risk data from authoritative API results
+  const spendingData = metrics.spendingByCategory && metrics.spendingByCategory.length > 0
+    ? metrics.spendingByCategory
+    : [];
 
   return (
     <div className="p-8 space-y-8 max-w-7xl mx-auto">
@@ -237,18 +228,26 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onOpenDemo }) => {
             <span className="text-xs text-slate-400">Dữ liệu kiểm soát gần đây</span>
           </div>
 
-          <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={spendingData} layout="vertical" margin={{ top: 10, right: 30, left: 40, bottom: 5 }}>
-                <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#E2E8F0" />
-                <XAxis type="number" tickFormatter={(val) => `${(val / 1000000).toFixed(1)}M`} />
-                <YAxis dataKey="name" type="category" width={120} tick={{ fontSize: 11 }} />
-                <Tooltip 
-                  formatter={(val: number) => [`${val.toLocaleString('vi-VN')} VND`, 'Số tiền']}
-                />
-                <Bar dataKey="value" fill="#0D9488" radius={[0, 6, 6, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+          <div className="h-64 w-full flex items-center justify-center">
+            {spendingData.length === 0 ? (
+              <div className="text-center p-6 text-slate-400 text-xs">
+                <Layers className="w-8 h-8 mx-auto text-slate-300 mb-2" />
+                <p className="font-semibold text-slate-600">Chưa có dữ liệu phân loại chi tiêu</p>
+                <p className="mt-1">Tải lên chứng từ hoặc chạy kịch bản Demo để bắt đầu tổng hợp.</p>
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={spendingData} layout="vertical" margin={{ top: 10, right: 30, left: 40, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#E2E8F0" />
+                  <XAxis type="number" tickFormatter={(val) => `${(val / 1000000).toFixed(1)}M`} />
+                  <YAxis dataKey="name" type="category" width={120} tick={{ fontSize: 11 }} />
+                  <Tooltip 
+                    formatter={(val: number) => [`${val.toLocaleString('vi-VN')} VND`, 'Số tiền']}
+                  />
+                  <Bar dataKey="value" fill="#0D9488" radius={[0, 6, 6, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
 

@@ -1,15 +1,21 @@
-import crypto from 'crypto';
 import { 
   DocumentWorkflowState, 
   ExtractedDocumentData, 
   ProposedAction, 
-  RiskFinding 
+  ActionType 
 } from '@soichi/shared';
-import { v4 as uuidv4 } from 'uuid';
+import { computeDataHash } from '../utils/hashUtils.js';
 
 export class ActionProposalService {
+  private nowFn: () => Date;
+
+  constructor(nowFn: () => Date = () => new Date()) {
+    this.nowFn = nowFn;
+  }
+
   /**
    * Generate actionable proposals based on reviewed and accepted risk findings.
+   * Uses stable action IDs and preserves existing approvals when action payloads have not changed.
    */
   public generateProposals(
     workflow: DocumentWorkflowState,
@@ -17,6 +23,59 @@ export class ActionProposalService {
   ): ProposedAction[] {
     const proposals: ProposedAction[] = [];
     const acceptedFindings = workflow.riskFindings.filter(f => f.reviewStatus === 'ACCEPTED');
+    const existingActions = workflow.proposedActions || [];
+
+    // Helper to build or reuse an action proposal
+    const buildOrReuseAction = (
+      actionType: ActionType,
+      targetService: 'Gmail' | 'Google Sheets' | 'Google Calendar',
+      title: string,
+      titleVi: string,
+      payload: Record<string, any>
+    ): ProposedAction => {
+      const existing = existingActions.find(a => a.actionType === actionType);
+      const stableId = existing ? existing.id : `act-${workflow.id}-${actionType.toLowerCase().replace(/_/g, '-')}`;
+      const payloadHash = computeDataHash(payload);
+
+      let approvalStatus: 'PENDING' | 'APPROVED' | 'REJECTED' = 'PENDING';
+      let executionStatus: 'NOT_EXECUTED' | 'EXECUTING' | 'SUCCESS' | 'FAILED' | 'NEEDS_VERIFICATION' = 'NOT_EXECUTED';
+      let executionResult: Record<string, any> | undefined = undefined;
+      let approvedVersion = workflow.version;
+      let reapprovalRequired = false;
+      let reapprovalReason: string | undefined = undefined;
+
+      // Preserve approval if action payload and document version are unchanged
+      if (existing) {
+        if (existing.payloadHash === payloadHash && existing.approvedVersion === workflow.version) {
+          approvalStatus = existing.approvalStatus;
+          executionStatus = existing.executionStatus;
+          executionResult = existing.executionResult;
+          approvedVersion = existing.approvedVersion;
+        } else if (existing.approvalStatus === 'APPROVED') {
+          reapprovalRequired = true;
+          reapprovalReason = existing.approvedVersion !== workflow.version
+            ? `Phiên bản chứng từ đã cập nhật (v${existing.approvedVersion} -> v${workflow.version}). Yêu cầu phê duyệt lại.`
+            : 'Nội dung hành động đã thay đổi so với bản đã duyệt. Yêu cầu phê duyệt lại.';
+        }
+      }
+
+      return {
+        id: stableId,
+        actionType,
+        targetService,
+        title,
+        titleVi,
+        payload,
+        executionMode: 'SIMULATED',
+        approvalStatus,
+        executionStatus,
+        executionResult,
+        payloadHash,
+        approvedVersion,
+        reapprovalRequired,
+        reapprovalReason,
+      };
+    };
 
     // 1. Check for Price Increase -> Propose Gmail Supplier Clarification Draft
     const priceIncreaseFinding = acceptedFindings.find(f => f.ruleId === 'PRICE_INCREASE' && f.severity !== 'INFO');
@@ -48,34 +107,40 @@ Rất mong nhận được phản hồi bằng văn bản từ Quý công ty tr�
 Trân trọng cảm ơn,
 Bộ phận Thu mua & Tài chính`;
 
+      // FIX E: Only use synthetic demo email for the specific ABC Tech demo scenario
+      const isDemoScenarioA = workflow.isDemoScenario === 'SCENARIO_A' || 
+        (docData.supplierTaxId === '0108998877' && docData.documentNumber === 'BG-2026-0318-ABC');
+      const recipientEmail = isDemoScenarioA ? 'kinhdoanh@abctech.vn' : '';
+
       const payload = {
-        recipientEmail: 'kinhdoanh@abctech.vn',
+        recipientEmail,
         recipientName: docData.supplierName,
         subject,
         body,
         draftOnly: true,
       };
 
-      proposals.push({
-        id: `act-email-${uuidv4().substring(0, 8)}`,
-        actionType: 'GMAIL_DRAFT',
-        targetService: 'Gmail',
-        title: 'Draft Supplier Price Invalidation Email',
-        titleVi: `Soạn thư nháp Gmail đề nghị ${docData.supplierName} giải trình tăng giá`,
-        payload,
-        executionMode: 'SIMULATED',
-        approvalStatus: 'PENDING',
-        executionStatus: 'NOT_EXECUTED',
-        payloadHash: this.computePayloadHash(payload),
-        approvedVersion: workflow.version,
-      });
+      proposals.push(
+        buildOrReuseAction(
+          'GMAIL_DRAFT',
+          'Gmail',
+          'Draft Supplier Price Invalidation Email',
+          `Soạn thư nháp Gmail đề nghị ${docData.supplierName} giải trình tăng giá`,
+          payload
+        )
+      );
     }
 
     // 2. Google Sheets Record: Export financial record & audit trail to company ledger
+    // Keep record date immutable across days by prioritizing existing action payload date, document issue date, or stable creation date
+    const existingSheetsAction = existingActions.find(a => a.actionType === 'SHEETS_RECORD');
+    const recordDate = (existingSheetsAction?.payload?.recordDate) || docData.issueDate || this.nowFn().toISOString().split('T')[0];
+
     const sheetsRow = {
       sheetName: 'Sổ theo dõi chi tiêu và rủi ro',
+      recordDate,
       rowValues: [
-        new Date().toISOString().split('T')[0],
+        recordDate,
         docData.documentNumber,
         docData.supplierName,
         docData.supplierTaxId,
@@ -87,19 +152,15 @@ Bộ phận Thu mua & Tài chính`;
       ],
     };
 
-    proposals.push({
-      id: `act-sheets-${uuidv4().substring(0, 8)}`,
-      actionType: 'SHEETS_RECORD',
-      targetService: 'Google Sheets',
-      title: 'Append Audit Record to Financial Tracking Sheet',
-      titleVi: 'Ghi nhật ký chi tiêu và trạng thái rủi ro vào Google Sheets',
-      payload: sheetsRow,
-      executionMode: 'SIMULATED',
-      approvalStatus: 'PENDING',
-      executionStatus: 'NOT_EXECUTED',
-      payloadHash: this.computePayloadHash(sheetsRow),
-      approvedVersion: workflow.version,
-    });
+    proposals.push(
+      buildOrReuseAction(
+        'SHEETS_RECORD',
+        'Google Sheets',
+        'Append Audit Record to Financial Tracking Sheet',
+        'Ghi nhật ký chi tiêu và trạng thái rủi ro vào Google Sheets',
+        sheetsRow
+      )
+    );
 
     // 3. Google Calendar: Schedule payment deadline reminder if due date is present
     if (docData.dueDate) {
@@ -111,26 +172,17 @@ Bộ phận Thu mua & Tài chính`;
         reminderMinutesBefore: 1440, // 1 day before
       };
 
-      proposals.push({
-        id: `act-cal-${uuidv4().substring(0, 8)}`,
-        actionType: 'CALENDAR_REMINDER',
-        targetService: 'Google Calendar',
-        title: `Schedule Payment Deadline Reminder for ${docData.dueDate}`,
-        titleVi: `Lên lịch nhắc hạn thanh toán ngày ${docData.dueDate} trên Google Calendar`,
-        payload: calendarEvent,
-        executionMode: 'SIMULATED',
-        approvalStatus: 'PENDING',
-        executionStatus: 'NOT_EXECUTED',
-        payloadHash: this.computePayloadHash(calendarEvent),
-        approvedVersion: workflow.version,
-      });
+      proposals.push(
+        buildOrReuseAction(
+          'CALENDAR_REMINDER',
+          'Google Calendar',
+          `Schedule Payment Deadline Reminder for ${docData.dueDate}`,
+          `Lên lịch nhắc hạn thanh toán ngày ${docData.dueDate} trên Google Calendar`,
+          calendarEvent
+        )
+      );
     }
 
     return proposals;
-  }
-
-  private computePayloadHash(payload: any): string {
-    const stringified = JSON.stringify(payload, Object.keys(payload || {}).sort());
-    return crypto.createHash('sha256').update(stringified).digest('hex').substring(0, 16);
   }
 }

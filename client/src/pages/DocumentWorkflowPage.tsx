@@ -69,18 +69,27 @@ export const DocumentWorkflowPage: React.FC = () => {
   };
 
   // Upload & start extraction
-  const handleFileUpload = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!uploadFile) return;
+  const handleFileUpload = async (e?: React.SyntheticEvent) => {
+    if (e) e.preventDefault();
+    if (!uploadFile || isLoading) return;
 
     setIsLoading(true);
     setError(null);
     try {
       const created = await api.uploadDocument(uploadFile);
-      const extracted = await api.extractDocument(created.id, extractionMode);
-      setWorkflow(extracted);
-      setActiveGate(1);
-      navigate(`/documents/${extracted.id}`);
+      try {
+        const extracted = await api.extractDocument(created.id, extractionMode);
+        setWorkflow(extracted);
+        setActiveGate(1);
+        navigate(`/documents/${extracted.id}`);
+      } catch (extractErr: any) {
+        // Extraction failed, but workflow was created (FIX J: keep workflow so user can recover)
+        const failedWf = await api.getDocument(created.id).catch(() => created);
+        setWorkflow(failedWf);
+        setActiveGate(1);
+        navigate(`/documents/${created.id}`);
+        setError(extractErr.message || 'Lỗi trích xuất chứng từ với Gemini.');
+      }
     } catch (err: any) {
       setError(err.message || 'Lỗi xử lý tệp.');
     } finally {
@@ -90,7 +99,7 @@ export const DocumentWorkflowPage: React.FC = () => {
 
   // GATE 1 Handler
   const handleGate1Confirm = async (updatedData: ExtractedDocumentData, isEdited: boolean) => {
-    if (!workflow) return;
+    if (!workflow || isLoading) return;
     setIsLoading(true);
     setError(null);
     try {
@@ -106,7 +115,7 @@ export const DocumentWorkflowPage: React.FC = () => {
 
   // GATE 2 Handler
   const handleGate2Confirm = async (matches: any[], notes?: string) => {
-    if (!workflow) return;
+    if (!workflow || isLoading) return;
     setIsLoading(true);
     setError(null);
     try {
@@ -122,7 +131,7 @@ export const DocumentWorkflowPage: React.FC = () => {
 
   // GATE 3 Handler
   const handleGate3Confirm = async (reviewedFindings: any[]) => {
-    if (!workflow) return;
+    if (!workflow || isLoading) return;
     setIsLoading(true);
     setError(null);
     try {
@@ -136,31 +145,52 @@ export const DocumentWorkflowPage: React.FC = () => {
     }
   };
 
-  // GATE 4 Handler
+  // GATE 4 Handler (FIX 2: treat approveGate4 response as authoritative and execute only approved server actions)
   const handleGate4ApproveAndExecute = async (
     approvals: { id: string; approved: boolean }[],
     executeImmediately: boolean
   ) => {
-    if (!workflow) return;
+    if (!workflow || isLoading) return;
     setIsLoading(true);
     setError(null);
     try {
       const updated = await api.approveGate4(workflow.id, approvals);
+      setWorkflow(updated);
 
       if (executeImmediately) {
-        // Execute approved actions sequentially
-        for (const app of approvals.filter(a => a.approved)) {
-          await api.executeAction(workflow.id, app.id);
+        // Execute ONLY actions returned by the server with current status APPROVED
+        const approvedActions = updated.proposedActions.filter(a => a.approvalStatus === 'APPROVED');
+        const executionFailures: string[] = [];
+
+        for (const action of approvedActions) {
+          try {
+            const execResult = await api.executeAction(updated.id, action.id);
+            if (!execResult.ok) {
+              executionFailures.push(`${action.titleVi || action.title}: ${execResult.messageVi || execResult.message}`);
+            }
+          } catch (execErr: any) {
+            executionFailures.push(`${action.titleVi || action.title}: ${execErr.message}`);
+          }
         }
-        // Reload final workflow state
-        const final = await api.getDocument(workflow.id);
+
+        // Reload authoritative final workflow state
+        const final = await api.getDocument(updated.id);
         setWorkflow(final);
-        setActiveGate(5); // Complete
-      } else {
-        setWorkflow(updated);
+
+        if (executionFailures.length > 0) {
+          setError(`Thực thi hoàn tất với cảnh báo:\n${executionFailures.join('\n')}`);
+        }
+
+        const allApprovedSucceeded = final.proposedActions
+          .filter(a => a.approvalStatus === 'APPROVED')
+          .every(a => a.executionStatus === 'SUCCESS');
+
+        if (allApprovedSucceeded && final.proposedActions.some(a => a.approvalStatus === 'APPROVED')) {
+          setActiveGate(5); // Complete
+        }
       }
     } catch (err: any) {
-      setError(err.message);
+      setError(err.message || 'Lỗi phê duyệt hành động Cổng 4.');
     } finally {
       setIsLoading(false);
     }
@@ -329,6 +359,71 @@ export const DocumentWorkflowPage: React.FC = () => {
               </>
             )}
           </button>
+        </div>
+      )}
+
+      {/* Recovery Card when extraction failed (FIX 3: prevent duplicate requests and disable all buttons while loading) */}
+      {workflow && workflow.gateStatuses[1] === 'FAILED' && (
+        <div className="bg-white rounded-2xl border border-rose-200 p-8 shadow-sm max-w-xl mx-auto text-center space-y-4">
+          <div className="w-12 h-12 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <div className="space-y-1">
+            <h3 className="text-base font-bold text-slate-900">Trích xuất chứng từ chưa thành công</h3>
+            <p className="text-xs text-rose-700 bg-rose-50 p-2.5 rounded-lg border border-rose-100 font-mono text-left">
+              {error || 'API trích xuất gặp sự cố hoặc khóa GEMINI_API_KEY chưa được cấu hình.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={async () => {
+                if (isLoading) return;
+                setIsLoading(true);
+                setError(null);
+                try {
+                  const replayed = await api.extractDocument(workflow.id, 'REPLAY');
+                  setWorkflow(replayed);
+                } catch (err: any) {
+                  setError(err.message);
+                } finally {
+                  setIsLoading(false);
+                }
+              }}
+              className="px-4 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold hover:bg-teal-700 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isLoading ? 'Đang xử lý...' : 'Thử lại bằng Sample Replay (Khuyên dùng)'}
+            </button>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={async () => {
+                if (isLoading) return;
+                setIsLoading(true);
+                setError(null);
+                try {
+                  const live = await api.extractDocument(workflow.id, 'LIVE');
+                  setWorkflow(live);
+                } catch (err: any) {
+                  setError(err.message);
+                } finally {
+                  setIsLoading(false);
+                }
+              }}
+              className="px-4 py-2 rounded-xl bg-slate-800 text-white text-xs font-bold hover:bg-slate-900 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isLoading ? 'Đang trích xuất...' : 'Thử lại với Gemini'}
+            </button>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={handleResetWorkflow}
+              className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold hover:bg-slate-200 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              Hủy & Tải tệp khác
+            </button>
+          </div>
         </div>
       )}
 

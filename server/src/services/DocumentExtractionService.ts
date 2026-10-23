@@ -13,6 +13,7 @@ export interface ExtractionOptions {
 export class DocumentExtractionService {
   private apiKey: string;
   private modelName: string;
+  private ai: GoogleGenAI | null = null;
 
   constructor() {
     this.apiKey = process.env.GEMINI_API_KEY || '';
@@ -20,7 +21,8 @@ export class DocumentExtractionService {
   }
 
   public isApiKeyConfigured(): boolean {
-    return Boolean(this.apiKey && this.apiKey.trim().length > 0);
+    const key = this.apiKey || process.env.GEMINI_API_KEY || '';
+    return Boolean(key && key.trim().length > 0);
   }
 
   public getModelName(): string {
@@ -31,13 +33,17 @@ export class DocumentExtractionService {
    * Extract financial document data using official Google Gen AI SDK.
    */
   public async extractFromDocument(options: ExtractionOptions): Promise<ExtractedDocumentData> {
-    if (!this.isApiKeyConfigured()) {
+    const key = this.apiKey || process.env.GEMINI_API_KEY || '';
+    if (!key || key.trim().length === 0) {
       throw new Error(
         'GEMINI_API_KEY is not configured on the server. Please set GEMINI_API_KEY in .env or use "Sample Replay" for offline demonstration.'
       );
     }
 
-    const ai = new GoogleGenAI({ apiKey: this.apiKey });
+    if (!this.ai) {
+      this.ai = new GoogleGenAI({ apiKey: key });
+    }
+    const ai = this.ai;
 
     let buffer: Buffer;
     if (options.fileBuffer) {

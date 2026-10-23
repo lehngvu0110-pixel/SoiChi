@@ -1,4 +1,6 @@
-export const en = {
+import { Translations } from './vi';
+
+export const en: Translations = {
   brand: {
     name: 'SoiChi AI',
     tagline: 'Know the Cost. Understand the Risk. Take Action.',

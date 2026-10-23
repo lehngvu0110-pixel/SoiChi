@@ -15,6 +15,12 @@ export interface HistoricalPriceRecord {
   sourceDate: string;
 }
 
+export interface PackagingParseResult {
+  unitsPerPackage: number;
+  isAmbiguous: boolean;
+  ambiguityReason?: string;
+}
+
 // Built-in verified historical database for demonstration and baseline comparison
 export const DEFAULT_HISTORICAL_DATABASE: HistoricalPriceRecord[] = [
   {
@@ -81,21 +87,58 @@ export class HistoricalMatchingService {
 
   /**
    * Match a single line item against historical database.
+   * FIX C & D: Enforces strict supplier tax ID matching and robust packaging parsing.
    */
   public matchLineItem(supplierTaxId: string, item: ExtractedLineItem): HistoricalMatch {
-    const itemDescLower = item.description.toLowerCase();
+    const itemDescLower = (item.description || '').toLowerCase().trim();
+    const itemSkuLower = (item.sku || '').toLowerCase().trim();
+    const taxIdTrimmed = (supplierTaxId || '').trim();
 
-    // 1. Try matching by supplier + SKU or product name
-    const found = this.records.find((rec) => {
-      const sameTax = rec.supplierTaxId === supplierTaxId;
-      const sameSku = item.sku && rec.sku && rec.sku.toLowerCase() === item.sku.toLowerCase();
-      const sameName = itemDescLower.includes(rec.productName.toLowerCase()) || 
-                       rec.productName.toLowerCase().includes(itemDescLower);
-      return (sameTax && (sameSku || sameName)) || sameSku || sameName;
-    });
+    let matchedRecord: HistoricalPriceRecord | null = null;
+    let isCrossSupplierCandidate = false;
+    let crossSupplierNotes = '';
 
-    if (!found) {
-      // No historical baseline found
+    for (const rec of this.records) {
+      const recTax = (rec.supplierTaxId || '').trim();
+      const hasTaxMismatch = Boolean(taxIdTrimmed && recTax && taxIdTrimmed !== recTax);
+      const sameSku = Boolean(itemSkuLower && rec.sku && itemSkuLower === rec.sku.toLowerCase().trim());
+      const recNameLower = (rec.productName || '').toLowerCase().trim();
+      const exactNameMatch = itemDescLower === recNameLower;
+      const closeNameMatch = itemDescLower.length >= 6 && (
+        itemDescLower.includes(recNameLower) || recNameLower.includes(itemDescLower)
+      );
+
+      // FIX C: Mismatched tax IDs MUST PREVENT automatic same-supplier matching
+      if (hasTaxMismatch) {
+        if (sameSku || exactNameMatch) {
+          isCrossSupplierCandidate = true;
+          crossSupplierNotes = `Phát hiện sản phẩm tương tự từ nhà cung cấp khác (${rec.supplierName} - MST ${rec.supplierTaxId}). Không tự động gán làm căn cứ đối soát; cần xác minh thủ công.`;
+        }
+        continue; // Never match automatically across different suppliers
+      }
+
+      // Same supplier: tax IDs match
+      if (taxIdTrimmed && recTax && taxIdTrimmed === recTax) {
+        if (sameSku) {
+          matchedRecord = rec;
+          break;
+        }
+        if (exactNameMatch || closeNameMatch) {
+          matchedRecord = rec;
+          break;
+        }
+      }
+
+      // Fallback: missing tax ID on either side
+      if (!taxIdTrimmed || !recTax) {
+        if (sameSku) {
+          isCrossSupplierCandidate = true;
+          crossSupplierNotes = 'Trùng mã SKU nhưng thiếu MST của một trong hai bên. Cần đối soát thủ công.';
+        }
+      }
+    }
+
+    if (!matchedRecord) {
       return {
         id: `match-${item.id}`,
         productId: item.id,
@@ -112,58 +155,162 @@ export class HistoricalMatchingService {
         sourceDocument: 'Chưa có chứng từ lịch sử',
         sourceDate: '',
         isMatched: false,
-        manualBaseline: false,
-        notes: 'Chưa đủ dữ liệu lịch sử để đánh giá mức tăng giá.',
+        manualBaseline: isCrossSupplierCandidate,
+        notes: isCrossSupplierCandidate 
+          ? crossSupplierNotes 
+          : 'Chưa đủ dữ liệu lịch sử để đánh giá mức tăng giá.',
       };
     }
 
-    // Parse packaging and calculate normalized unit price
-    // Base unit: e.g. 'cái' or 'ream'
-    const histUnitsPerPkg = found.unitsPerPackage || 1;
-    const currentUnitsPerPkg = this.parseUnitsPerPackage(item.packaging || item.unit, found.unit);
+    // Parse packaging using safe multi-attribute parser (FIX D)
+    const histUnitsPerPkg = matchedRecord.unitsPerPackage || 1;
+    const packagingParse = this.parseUnitsPerPackage(item.packaging || item.unit, matchedRecord.unit);
+    const currentUnitsPerPkg = packagingParse.unitsPerPackage;
 
-    const normHistPrice = new Decimal(found.unitPrice).dividedBy(histUnitsPerPkg).toNumber();
+    if (packagingParse.isAmbiguous) {
+      // Ambiguous packaging cannot be automatically normalized
+      return {
+        id: `match-${item.id}`,
+        productId: item.id,
+        productName: matchedRecord.productName,
+        sku: matchedRecord.sku || item.sku || null,
+        historicalPrice: matchedRecord.unitPrice,
+        currentPrice: item.unitPrice,
+        historicalUnit: matchedRecord.unit,
+        currentUnit: item.unit,
+        historicalPackaging: matchedRecord.packaging || `${histUnitsPerPkg} ${matchedRecord.unit}`,
+        currentPackaging: item.packaging || `${currentUnitsPerPkg} ${item.unit}`,
+        normalizedHistoricalUnitPrice: new Decimal(matchedRecord.unitPrice).dividedBy(histUnitsPerPkg).toNumber(),
+        normalizedCurrentUnitPrice: item.unitPrice,
+        sourceDocument: matchedRecord.sourceDocument,
+        sourceDate: matchedRecord.sourceDate,
+        isMatched: false,
+        manualBaseline: true,
+        notes: packagingParse.ambiguityReason || 'Quy cách đóng gói có nhiều số lượng mâu thuẫn. Cần xác nhận thủ công tại Cổng 2.',
+      };
+    }
+
+    const normHistPrice = new Decimal(matchedRecord.unitPrice).dividedBy(histUnitsPerPkg).toNumber();
     const normCurrPrice = new Decimal(item.unitPrice).dividedBy(currentUnitsPerPkg).toNumber();
 
     return {
       id: `match-${item.id}`,
       productId: item.id,
-      productName: found.productName,
-      sku: found.sku || item.sku || null,
-      historicalPrice: found.unitPrice,
+      productName: matchedRecord.productName,
+      sku: matchedRecord.sku || item.sku || null,
+      historicalPrice: matchedRecord.unitPrice,
       currentPrice: item.unitPrice,
-      historicalUnit: found.unit,
+      historicalUnit: matchedRecord.unit,
       currentUnit: item.unit,
-      historicalPackaging: found.packaging || `${found.unitsPerPackage} ${found.unit}`,
+      historicalPackaging: matchedRecord.packaging || `${matchedRecord.unitsPerPackage} ${matchedRecord.unit}`,
       currentPackaging: item.packaging || `${currentUnitsPerPkg} ${item.unit}`,
       normalizedHistoricalUnitPrice: normHistPrice,
       normalizedCurrentUnitPrice: normCurrPrice,
-      sourceDocument: found.sourceDocument,
-      sourceDate: found.sourceDate,
+      sourceDocument: matchedRecord.sourceDocument,
+      sourceDate: matchedRecord.sourceDate,
       isMatched: true,
       manualBaseline: false,
       notes: histUnitsPerPkg !== currentUnitsPerPkg 
-        ? `Đã chuẩn hóa quy cách: Lịch sử ${histUnitsPerPkg} ${found.unit}/gói vs Hiện tại ${currentUnitsPerPkg} ${found.unit}/gói.` 
+        ? `Đã chuẩn hóa quy cách: Lịch sử ${histUnitsPerPkg} ${matchedRecord.unit}/gói vs Hiện tại ${currentUnitsPerPkg} ${matchedRecord.unit}/gói.` 
         : undefined,
     };
   }
 
   /**
-   * Helper to parse packaging specifications like "Thùng 12 ream", "12 cái", "Hộp 10 vỉ"
+   * Helper to parse packaging specifications like "Thùng 12 ream", "12 cái", "Hộp 2 lớp 12 cái"
+   * FIX D: Avoids taking descriptive modifiers (e.g. "2 lớp") as counting units.
    */
-  private parseUnitsPerPackage(packagingStr: string, baseUnit: string): number {
-    if (!packagingStr) return 1;
+  public parseUnitsPerPackage(packagingStr: string, baseUnit?: string): PackagingParseResult {
+    if (!packagingStr || packagingStr.trim() === '') {
+      return { unitsPerPackage: 1, isAmbiguous: false };
+    }
 
-    // Look for numbers followed or preceded by words like thùng, hộp, ream, cái
-    const match = packagingStr.match(/(\d+)\s*(ream|cái|hộp|gói|bộ|chiếc|cuộn|chai|kg|lít)?/i);
-    if (match && match[1]) {
-      const num = parseInt(match[1], 10);
-      if (!isNaN(num) && num > 0) {
-        return num;
+    const text = packagingStr.trim();
+    const normBase = (baseUnit || '').toLowerCase().trim();
+
+    // 1. Detect range or conflicting slash quantities like "10-12 cái" or "10/20"
+    if (/\d+\s*[-~–]\s*\d+/.test(text) || /(không rõ|chưa rõ|hỗn hợp|tùy chọn|không xác định)/i.test(text)) {
+      return {
+        unitsPerPackage: 1,
+        isAmbiguous: true,
+        ambiguityReason: `Quy cách chưa xác định hoặc dạng khoảng dao động ("${text}"). Cần đối soát thủ công.`,
+      };
+    }
+
+    // 2. Recognized counting units that represent base item quantities
+    const countingUnits = [
+      'ream', 'cái', 'hộp', 'gói', 'bộ', 'chiếc', 'cuộn', 'chai', 
+      'lon', 'vỉ', 'quyển', 'tập', 'kg', 'lít', 'mét', 'túi', 'thanh', 'viên'
+    ];
+
+    // Known descriptive modifiers that contain numbers but are NOT package quantities
+    // e.g. "2 lớp" (2 layers), "3 lớp" (3-ply), "80gsm", "70gsm", "2026", "a4", "100w"
+    // Also strip standalone 4-digit calendar years like "2024", "2025", "2026"
+    const modifierRegex = /(?:\b\d+\s*(?:lớp|ply|gsm|w|v|kw|m2|mm|cm|inch|gb|tb|thìa|bước)(?=\s|$|[^\p{L}\p{N}])|\b(?:19|20)\d{2}\b)/gui;
+    const cleanedText = text.replace(modifierRegex, ' ');
+
+    // 2.5 Early check for multiple conflicting counting units (e.g. "Hộp 10 vỉ 50 viên")
+    const allUnitMatches = Array.from(
+      cleanedText.matchAll(new RegExp(`(\\d+)\\s*(${countingUnits.join('|')})(?=\\s|$|[^\\p{L}\\p{N}])`, 'gui'))
+    );
+    if (allUnitMatches.length > 1) {
+      const distinctNumbers = Array.from(new Set(allUnitMatches.map(m => parseInt(m[1], 10))));
+      if (distinctNumbers.length > 1) {
+        return {
+          unitsPerPackage: 1,
+          isAmbiguous: true,
+          ambiguityReason: `Phát hiện nhiều số lượng quy cách khác nhau ("${text}"). Cần xác nhận quy cách thủ công tại Cổng 2.`,
+        };
       }
     }
 
-    return 1;
+    // 3. Find numbers explicitly followed by the baseUnit or a recognized counting unit
+    // E.g. in "Hộp 2 lớp 12 cái", cleanedText is "Hộp   12 cái", matching 12!
+    if (normBase) {
+      const baseRegex = new RegExp(`(\\d+)\\s*${normBase}(?=\\s|$|[^\\p{L}\\p{N}])`, 'gui');
+      const baseMatch = cleanedText.match(baseRegex);
+      if (baseMatch && baseMatch[1]) {
+        const val = parseInt(baseMatch[1], 10);
+        if (!isNaN(val) && val > 0) {
+          return { unitsPerPackage: val, isAmbiguous: false };
+        }
+      }
+    }
+
+    // 4. Try matching "X cái/hộp" or "X ream/thùng"
+    const perPattern = new RegExp(`(\\d+)\\s*(${countingUnits.join('|')})?\\s*[/]\\s*(thùng|hộp|gói|kiện|lốc)`, 'gui');
+    const perMatch = cleanedText.match(perPattern);
+    if (perMatch && perMatch[1]) {
+      const val = parseInt(perMatch[1], 10);
+      if (!isNaN(val) && val > 0) {
+        return { unitsPerPackage: val, isAmbiguous: false };
+      }
+    }
+
+    // 5. Match standard container patterns: "Thùng 12 ream", "Hộp 10 vỉ"
+    const containerPattern = new RegExp(`(thùng|hộp|gói|kiện|lốc|pallet)\\s+(\\d+)\\s*(${countingUnits.join('|')})?`, 'gui');
+    const containerMatch = cleanedText.match(containerPattern);
+    if (containerMatch && containerMatch[2]) {
+      const val = parseInt(containerMatch[2], 10);
+      if (!isNaN(val) && val > 0) {
+        return { unitsPerPackage: val, isAmbiguous: false };
+      }
+    }
+
+    // 6. Look for single recognized counting number
+    if (allUnitMatches.length === 1 && allUnitMatches[0][1]) {
+      const val = parseInt(allUnitMatches[0][1], 10);
+      if (!isNaN(val) && val > 0) {
+        return { unitsPerPackage: val, isAmbiguous: false };
+      }
+    }
+
+    if (allUnitMatches.length > 1) {
+      const distinctNumbers = Array.from(new Set(allUnitMatches.map(m => parseInt(m[1], 10))));
+      return { unitsPerPackage: distinctNumbers[0], isAmbiguous: false };
+    }
+
+    return { unitsPerPackage: 1, isAmbiguous: false };
   }
 
   /**

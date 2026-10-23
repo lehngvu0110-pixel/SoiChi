@@ -110,3 +110,5 @@ export const vi = {
     launchButton: 'Khởi chạy kịch bản',
   },
 };
+
+export type Translations = typeof vi;

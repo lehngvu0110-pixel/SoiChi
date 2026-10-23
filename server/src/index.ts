@@ -121,6 +121,12 @@ app.get('/api/dashboard', (_req: Request, res: Response) => {
   let potentialExposureVnd = 0;
   let completedActions = 0;
 
+  const spendingMap = new Map<string, number>();
+  let critCount = 0;
+  let highCount = 0;
+  let medCount = 0;
+  let infoCount = 0;
+
   for (const doc of allDocs) {
     if (doc.currentGate <= 2 && doc.gateStatuses[1] !== 'VERIFIED') {
       awaitingVerification += 1;
@@ -137,8 +143,32 @@ app.get('/api/dashboard', (_req: Request, res: Response) => {
       if (finding.ruleId === 'PRICE_INCREASE' && finding.evidence.potentialExposure) {
         potentialExposureVnd += Number(finding.evidence.potentialExposure);
       }
+      if (finding.severity === 'CRITICAL') critCount++;
+      else if (finding.severity === 'HIGH') highCount++;
+      else if (finding.severity === 'MEDIUM') medCount++;
+      else if (finding.severity === 'INFO') infoCount++;
+    }
+
+    const data = doc.verifiedData || doc.extractedData;
+    if (data) {
+      const category = data.supplierName || 'Khác';
+      spendingMap.set(category, (spendingMap.get(category) || 0) + (data.totalAmount || 0));
     }
   }
+
+  const spendingColors = ['#0D9488', '#0F172A', '#F59E0B', '#3B82F6', '#64748B'];
+  const spendingByCategory = Array.from(spendingMap.entries()).map(([name, value], idx) => ({
+    name,
+    value,
+    color: spendingColors[idx % spendingColors.length],
+  }));
+
+  const riskDistribution = [
+    { name: 'Nghiêm trọng (Critical)', count: critCount, color: '#EF4444' },
+    { name: 'Cao (High)', count: highCount, color: '#F59E0B' },
+    { name: 'Trung bình (Medium)', count: medCount, color: '#3B82F6' },
+    { name: 'Bình thường (Info)', count: infoCount, color: '#10B981' },
+  ];
 
   const metrics: DashboardMetrics = {
     totalDocuments: allDocs.length,
@@ -148,6 +178,8 @@ app.get('/api/dashboard', (_req: Request, res: Response) => {
     potentialExposureVnd,
     completedActions,
     isDemoMode: true,
+    spendingByCategory,
+    riskDistribution,
   };
 
   res.json(metrics);
@@ -198,15 +230,36 @@ app.post('/api/documents/upload', upload.single('file'), (req: Request, res: Res
   res.json(workflow);
 });
 
+// Active in-flight extraction locks to prevent concurrent race conditions
+const activeExtractions = new Set<string>();
+
 // 4. Trigger Extraction (Live Gemini vs Sample Replay)
 app.post('/api/documents/:id/extract', async (req: Request, res: Response) => {
   const { id } = req.params;
   const { mode = 'REPLAY', scenarioType } = req.body;
 
+  // FIX 3: Backend protection against concurrent extraction requests for the same workflow
+  if (activeExtractions.has(id)) {
+    return res.status(409).json({
+      error: 'Quá trình trích xuất đang được thực hiện cho chứng từ này. Vui lòng chờ.',
+      code: 'CONCURRENT_EXTRACTION',
+    });
+  }
+
   const workflow = docRepository.findById(id);
   if (!workflow) {
     return res.status(404).json({ error: 'Không tìm thấy chứng từ.' });
   }
+
+  // Prevent extraction from clobbering an already verified document
+  if (workflow.gateStatuses[1] === 'VERIFIED' || workflow.currentGate > 1) {
+    return res.status(400).json({
+      error: 'Chứng từ đã được xác thực ở Cổng 1. Không thể trích xuất lại đè lên dữ liệu đã xác thực.',
+      code: 'ALREADY_VERIFIED',
+    });
+  }
+
+  activeExtractions.add(id);
 
   auditService.record({
     actor: 'system',
@@ -239,6 +292,18 @@ app.post('/api/documents/:id/extract', async (req: Request, res: Response) => {
       }
     }
 
+    // Version conflict guard: ensure state wasn't updated to newer version while extraction was in-flight
+    const currentWf = docRepository.findById(id);
+    if (!currentWf) {
+      return res.status(404).json({ error: 'Chứng từ đã bị xóa trong quá trình trích xuất.' });
+    }
+    if (currentWf.version > workflow.version || currentWf.gateStatuses[1] === 'VERIFIED') {
+      return res.status(409).json({
+        error: 'Chứng từ đã được cập nhật phiên bản mới hoặc đã xác thực trong khi trích xuất.',
+        code: 'VERSION_CONFLICT',
+      });
+    }
+
     workflow.extractedData = extracted;
     workflow.verifiedData = extracted;
     workflow.gateStatuses[1] = 'AWAITING_HUMAN'; // Needs Gate 1 human verification
@@ -247,8 +312,8 @@ app.post('/api/documents/:id/extract', async (req: Request, res: Response) => {
     const matches = matchingService.matchDocument(extracted);
     workflow.historicalMatches = matches;
 
-    // Run preliminary risk calculations
-    const findings = riskEngine.evaluate(extracted, matches, docRepository.getExistingDocuments());
+    // Run preliminary risk calculations (exclude self from duplicate check)
+    const findings = riskEngine.evaluate(extracted, matches, docRepository.getExistingDocuments(id));
     workflow.riskFindings = findings;
 
     docRepository.save(workflow);
@@ -280,7 +345,9 @@ app.post('/api/documents/:id/extract', async (req: Request, res: Response) => {
       details: { error: err.message },
     });
 
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: err.message, workflowId: workflow.id });
+  } finally {
+    activeExtractions.delete(id);
   }
 });
 
@@ -308,7 +375,7 @@ app.post('/api/demo/scenario/:type', (_req: Request, res: Response) => {
 
   const docId = `demo-${type.toLowerCase()}-${Date.now().toString(36)}`;
   const matches = matchingService.matchDocument(fixture);
-  const findings = riskEngine.evaluate(fixture, matches, docRepository.getExistingDocuments());
+  const findings = riskEngine.evaluate(fixture, matches, docRepository.getExistingDocuments(docId));
 
   const workflow: DocumentWorkflowState = {
     id: docId,
@@ -400,13 +467,16 @@ app.post('/api/documents/:id/gate1/verify', (req: Request, res: Response) => {
       isEdited
     );
 
-    // Re-run matching and risk engine based on verified data
+    // Register verified document for subsequent in-session duplicate checks (FIX H)
+    docRepository.addExistingDocument(validatedData, id);
+
+    // Re-run matching and risk engine based on verified data (exclude self from duplicate check)
     const matches = matchingService.matchDocument(validatedData);
     updatedWorkflow.historicalMatches = matches;
     updatedWorkflow.riskFindings = riskEngine.evaluate(
       validatedData,
       matches,
-      docRepository.getExistingDocuments()
+      docRepository.getExistingDocuments(id)
     );
 
     docRepository.save(updatedWorkflow);
@@ -431,12 +501,12 @@ app.post('/api/documents/:id/gate2/verify', (req: Request, res: Response) => {
 
     const updated = verificationService.verifyGate2(workflow, actor, notes);
 
-    // Re-evaluate risk engine with confirmed matches
+    // Re-evaluate risk engine with confirmed matches (exclude self from duplicate check)
     if (updated.verifiedData) {
       updated.riskFindings = riskEngine.evaluate(
         updated.verifiedData,
         updated.historicalMatches,
-        docRepository.getExistingDocuments()
+        docRepository.getExistingDocuments(id)
       );
     }
 
@@ -497,7 +567,11 @@ app.post('/api/documents/:id/actions/:actionId/execute', async (req: Request, re
   if (!workflow) return res.status(404).json({ error: 'Không tìm thấy chứng từ.' });
 
   const action = workflow.proposedActions.find(a => a.id === actionId);
-  if (!action) return res.status(404).json({ error: 'Không tìm thấy hành động.' });
+  if (!action) {
+    return res.status(404).json({ 
+      error: `Hành động với ID "${actionId}" không tồn tại hoặc đã bị hủy hiệu lực do dữ liệu thay đổi.` 
+    });
+  }
 
   const result = await executionService.executeAction(action, workflow.version, actor, liveTokens);
   docRepository.save(workflow);
@@ -514,10 +588,44 @@ app.get('/api/audit-logs', (req: Request, res: Response) => {
   res.json(auditService.getLogs());
 });
 
-// Centralized error handler
+// 15. API 404 Catch-All (FIX O: Structured JSON 404 for any unmatched /api/* route)
+app.all('/api/*', (_req: Request, res: Response) => {
+  res.status(404).json({
+    error: 'API endpoint not found',
+    code: 'NOT_FOUND',
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// Centralized error handler (FIX I: Multer error mapping with appropriate status codes)
 app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
   console.error('[SERVER ERROR]', err);
-  res.status(500).json({
+
+  if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({
+        error: `Kích thước tệp vượt quá giới hạn cho phép (${process.env.UPLOAD_MAX_SIZE_MB || '10'}MB).`,
+        code: 'FILE_TOO_LARGE',
+        timestamp: new Date().toISOString(),
+      });
+    }
+    return res.status(400).json({
+      error: `Lỗi tải tệp: ${err.message}`,
+      code: err.code,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  if (err.message && err.message.includes('Chỉ chấp nhận tệp định dạng')) {
+    return res.status(415).json({
+      error: err.message,
+      code: 'UNSUPPORTED_MEDIA_TYPE',
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  const statusCode = err.status || err.statusCode || 500;
+  res.status(statusCode).json({
     error: err.message || 'Internal Server Error',
     timestamp: new Date().toISOString(),
   });
@@ -535,7 +643,11 @@ if (fs.existsSync(clientDistDir)) {
   });
 }
 
-app.listen(PORT, () => {
-  console.log(`[SOICHI SERVER] Running at http://localhost:${PORT}`);
-  console.log(`[SOICHI SERVER] Client Origin: ${CLIENT_ORIGIN}`);
-});
+export { app };
+
+if (process.env.NODE_ENV !== 'test') {
+  app.listen(PORT, () => {
+    console.log(`[SOICHI SERVER] Running at http://localhost:${PORT}`);
+    console.log(`[SOICHI SERVER] Client Origin: ${CLIENT_ORIGIN}`);
+  });
+}

@@ -28,7 +28,7 @@ export const ExtractedLineItemSchema = z.object({
   packaging: z.string().nullable().optional(),
   unitPrice: z.number().min(0, 'Đơn giá không được âm'),
   discount: z.number().min(0).nullable().optional().default(0),
-  vatRate: z.number().min(0).max(100).nullable().optional().default(10),
+  vatRate: z.number().min(0).max(100).nullable().optional(),
   lineTotal: z.number().min(0, 'Thành tiền không được âm'),
 });
 
@@ -80,7 +80,8 @@ export type RiskRuleId =
   | 'AMOUNT_MISMATCH' 
   | 'HIGH_VALUE' 
   | 'DEADLINE_APPROACHING' 
-  | 'INSUFFICIENT_EVIDENCE';
+  | 'INSUFFICIENT_EVIDENCE'
+  | 'MISSING_VAT_INFO';
 
 export type RiskSeverity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'INFO';
 
@@ -121,6 +122,8 @@ export interface ProposedAction {
   executionResult?: Record<string, any>;
   payloadHash: string;
   approvedVersion: number;
+  reapprovalRequired?: boolean;
+  reapprovalReason?: string;
 }
 
 export interface VerificationEvent {
@@ -167,6 +170,18 @@ export interface DocumentWorkflowState {
   updatedAt: string;
 }
 
+export interface SpendingCategoryItem {
+  name: string;
+  value: number;
+  color?: string;
+}
+
+export interface RiskDistributionItem {
+  name: string;
+  count: number;
+  color?: string;
+}
+
 export interface DashboardMetrics {
   totalDocuments: number;
   awaitingVerification: number;
@@ -175,4 +190,6 @@ export interface DashboardMetrics {
   potentialExposureVnd: number;
   completedActions: number;
   isDemoMode: boolean;
+  spendingByCategory?: SpendingCategoryItem[];
+  riskDistribution?: RiskDistributionItem[];
 }

@@ -1,6 +1,7 @@
 import { ProposedAction } from '@soichi/shared';
 import { AuditTrailService } from './AuditTrailService.js';
 import { google } from 'googleapis';
+import { computeDataHash } from '../utils/hashUtils.js';
 
 export interface ExecutionResult {
   ok: boolean;
@@ -30,6 +31,19 @@ export class WorkspaceExecutionService {
     actor: string,
     liveTokens?: { accessToken: string; refreshToken?: string }
   ): Promise<ExecutionResult> {
+    // 0. Idempotency check: if action has already succeeded, do not execute again
+    if (action.executionStatus === 'SUCCESS' && action.executionResult) {
+      return {
+        ok: true,
+        actionId: action.id,
+        executionMode: action.executionMode,
+        message: 'Action has already been executed successfully (idempotent).',
+        messageVi: 'Hành động này đã được thực thi thành công trước đó (Đảm bảo tính lũy kế).',
+        externalResourceId: action.executionResult.externalResourceId || action.executionResult.draftId,
+        executedAt: action.executionResult.executedAt || new Date().toISOString(),
+      };
+    }
+
     // 1. Pre-execution checks
     if (action.approvalStatus !== 'APPROVED') {
       return {
@@ -49,6 +63,36 @@ export class WorkspaceExecutionService {
         executionMode: action.executionMode,
         message: `Action was approved for version v${action.approvedVersion}, but document is now at v${currentDocumentVersion}. Re-approval required.`,
         messageVi: `Hành động được phê duyệt trên phiên bản v${action.approvedVersion}, nhưng chứng từ hiện tại là v${currentDocumentVersion}. Dữ liệu đã thay đổi, yêu cầu phê duyệt lại.`,
+        executedAt: new Date().toISOString(),
+      };
+    }
+
+    // FIX E: Ensure valid recipient email for Gmail Draft actions
+    if (action.actionType === 'GMAIL_DRAFT') {
+      const email = action.payload?.recipientEmail;
+      if (!email || typeof email !== 'string' || email.trim() === '') {
+        action.executionStatus = 'FAILED';
+        return {
+          ok: false,
+          actionId: action.id,
+          executionMode: action.executionMode,
+          message: 'Recipient email address is required before drafting email.',
+          messageVi: 'Thiếu địa chỉ email người nhận. Vui lòng cung cấp email nhà cung cấp trước khi tạo thư nháp.',
+          executedAt: new Date().toISOString(),
+        };
+      }
+    }
+
+    // Verify action payload has not been modified since approval (FIX 2)
+    const currentPayloadHash = computeDataHash(action.payload);
+    const isRealHash = typeof action.payloadHash === 'string' && /^[0-9a-f]{16}$/i.test(action.payloadHash);
+    if (isRealHash && action.payloadHash !== currentPayloadHash) {
+      return {
+        ok: false,
+        actionId: action.id,
+        executionMode: action.executionMode,
+        message: 'Action payload has been modified since approval. Re-approval required.',
+        messageVi: 'Nội dung hành động đã bị thay đổi sau khi phê duyệt. Yêu cầu phê duyệt lại.',
         executedAt: new Date().toISOString(),
       };
     }
@@ -91,25 +135,25 @@ export class WorkspaceExecutionService {
 
     switch (action.actionType) {
       case 'GMAIL_DRAFT':
-        externalResourceId = `simulated-draft-${Date.now().toString(36)}`;
+        externalResourceId = `simulated-draft-${action.id}`;
         message = `Simulated Gmail draft created for recipient "${action.payload.recipientEmail}".`;
         messageVi = `Đã tạo thư nháp mô phỏng gửi đến "${action.payload.recipientEmail}" (Chế độ mô phỏng an toàn). Không phát sinh gửi thực tế.`;
         break;
 
       case 'SHEETS_RECORD':
-        externalResourceId = `simulated-sheet-row-${Math.floor(100 + Math.random() * 900)}`;
+        externalResourceId = `simulated-sheet-row-${action.id}`;
         message = `Simulated row appended to Google Sheet "${action.payload.sheetName}".`;
         messageVi = `Đã ghi nhận dòng đối soát vào Google Sheet "${action.payload.sheetName}" (Chế độ mô phỏng an toàn).`;
         break;
 
       case 'CALENDAR_REMINDER':
-        externalResourceId = `simulated-event-${Date.now().toString(36)}`;
+        externalResourceId = `simulated-event-${action.id}`;
         message = `Simulated payment reminder scheduled for "${action.payload.dueDate}".`;
         messageVi = `Đã lên lịch nhắc hạn thanh toán "${action.payload.dueDate}" trên Google Calendar (Chế độ mô phỏng an toàn).`;
         break;
 
       default:
-        externalResourceId = `simulated-generic-${Date.now().toString(36)}`;
+        externalResourceId = `simulated-generic-${action.id}`;
         message = 'Simulated action executed successfully.';
         messageVi = 'Thực thi hành động mô phỏng thành công.';
     }

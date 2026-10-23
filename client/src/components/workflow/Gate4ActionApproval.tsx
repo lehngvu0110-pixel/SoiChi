@@ -95,6 +95,8 @@ export const Gate4ActionApproval: React.FC<Gate4ActionApprovalProps> = ({
                 className={`bg-white rounded-xl border p-6 shadow-sm transition-all space-y-4 ${
                   isSuccess
                     ? 'border-emerald-300 bg-emerald-50/20'
+                    : action.executionStatus === 'FAILED'
+                    ? 'border-rose-300 bg-rose-50/10'
                     : isApproved
                     ? 'border-teal-200'
                     : 'border-slate-200 opacity-60'
@@ -210,6 +212,21 @@ export const Gate4ActionApproval: React.FC<Gate4ActionApprovalProps> = ({
                   </div>
                 )}
 
+                {action.executionStatus === 'FAILED' && (
+                  <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900 flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2">
+                      <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <div>
+                        <strong className="font-semibold block text-rose-800">Thực thi thất bại</strong>
+                        <span>{action.executionResult?.messageVi || action.executionResult?.error || action.executionResult?.message || 'Không thể thực thi hành động.'}</span>
+                      </div>
+                    </div>
+                    <span className="text-[10px] text-rose-700 font-mono shrink-0">
+                      {action.executionResult?.executedAt}
+                    </span>
+                  </div>
+                )}
+
                 {/* Individual Run Button */}
                 {!isSuccess && isApproved && (
                   <div className="flex justify-end">
@@ -217,10 +234,20 @@ export const Gate4ActionApproval: React.FC<Gate4ActionApprovalProps> = ({
                       type="button"
                       disabled={isLoading || isExecuting}
                       onClick={() => onExecuteSingleAction(action.id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-teal-600 hover:bg-teal-700 rounded-lg shadow-sm transition-all disabled:opacity-50"
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white rounded-lg shadow-sm transition-all disabled:opacity-50 ${
+                        action.executionStatus === 'FAILED'
+                          ? 'bg-amber-600 hover:bg-amber-700'
+                          : 'bg-teal-600 hover:bg-teal-700'
+                      }`}
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
-                      <span>{isExecuting ? 'Đang thực thi...' : 'Thực thi hành động này'}</span>
+                      <span>
+                        {isExecuting
+                          ? 'Đang thực thi...'
+                          : action.executionStatus === 'FAILED'
+                          ? 'Thử lại hành động này'
+                          : 'Thực thi hành động này'}
+                      </span>
                     </button>
                   </div>
                 )}

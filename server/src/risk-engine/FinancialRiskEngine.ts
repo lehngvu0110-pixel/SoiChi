@@ -38,6 +38,15 @@ export class FinancialRiskEngine {
     historicalMatches: HistoricalMatch[],
     existingDocuments: ExtractedDocumentData[] = []
   ): RiskFinding[] {
+    // FIX 3: Guarantee unique line-item IDs without losing line-item identity
+    const seenLineItemIds = new Set<string>();
+    documentData.lineItems.forEach((item, index) => {
+      if (!item.id || item.id.trim() === '' || seenLineItemIds.has(item.id)) {
+        item.id = item.id ? `${item.id}-${index + 1}` : `item-${index + 1}`;
+      }
+      seenLineItemIds.add(item.id);
+    });
+
     const findings: RiskFinding[] = [];
 
     // Rule 1: PRICE_INCREASE & Packaging Normalization
@@ -60,6 +69,18 @@ export class FinancialRiskEngine {
     const deadlineFindings = this.evaluateDeadline(documentData);
     findings.push(...deadlineFindings);
 
+    // FIX 3: Ensure all finding IDs are strictly unique to prevent collisions in Gate 3 reviews
+    const seenFindingIds = new Set<string>();
+    for (const finding of findings) {
+      let uniqueId = finding.id;
+      let counter = 1;
+      while (seenFindingIds.has(uniqueId)) {
+        uniqueId = `${finding.id}-${counter++}`;
+      }
+      finding.id = uniqueId;
+      seenFindingIds.add(uniqueId);
+    }
+
     return findings;
   }
 
@@ -73,13 +94,14 @@ export class FinancialRiskEngine {
     const findings: RiskFinding[] = [];
 
     for (const lineItem of documentData.lineItems) {
-      // Find matching historical record
-      const match = historicalMatches.find(
-        (m) => m.productId === lineItem.id || (lineItem.sku && m.sku === lineItem.sku) || m.productName.toLowerCase() === lineItem.description.toLowerCase()
-      );
+      // FIX 1: Look up historical match strictly by line item ID.
+      // Product name or SKU equality must NEVER bypass supplier tax ID isolation across items.
+      const match = historicalMatches.find((m) => m.productId === lineItem.id);
 
-      // If no valid baseline or marked not matched, create INSUFFICIENT_EVIDENCE finding
-      if (!match || !match.isMatched || match.userRejected) {
+      // A match is only trusted if isMatched is true, not user-rejected,
+      // and if marked as a manual baseline (e.g. cross-supplier or ambiguous packaging),
+      // it must have been explicitly approved (userAccepted === true) in Gate 2.
+      if (!match || !match.isMatched || match.userRejected || (match.manualBaseline && !match.userAccepted)) {
         findings.push({
           id: `risk-insufficient-${lineItem.id}`,
           ruleId: 'INSUFFICIENT_EVIDENCE',

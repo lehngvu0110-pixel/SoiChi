@@ -67,11 +67,54 @@ export class WorkspaceExecutionService {
       };
     }
 
-    // FIX E: Ensure valid recipient email for Gmail Draft actions
+    // FIX 2: Enforce strict payload hash verification.
+    // Every executable action MUST have a valid 16-hex character payloadHash matching computeDataHash(action.payload).
+    const isValidHashFormat = typeof action.payloadHash === 'string' && /^[0-9a-f]{16}$/i.test(action.payloadHash);
+    if (!isValidHashFormat) {
+      action.executionStatus = 'FAILED';
+      action.executionResult = {
+        executedAt: new Date().toISOString(),
+        message: 'Action payload hash is missing or malformed. Re-approval required.',
+        messageVi: 'Mã băm dữ liệu hành động không hợp lệ hoặc bị thiếu. Yêu cầu phê duyệt lại.',
+      };
+      return {
+        ok: false,
+        actionId: action.id,
+        executionMode: action.executionMode,
+        message: 'Action payload hash is missing or malformed. Re-approval required.',
+        messageVi: 'Mã băm dữ liệu hành động không hợp lệ hoặc bị thiếu. Yêu cầu phê duyệt lại.',
+        executedAt: new Date().toISOString(),
+      };
+    }
+
+    const currentPayloadHash = computeDataHash(action.payload);
+    if (action.payloadHash !== currentPayloadHash) {
+      action.executionStatus = 'FAILED';
+      action.executionResult = {
+        executedAt: new Date().toISOString(),
+        message: 'Action payload has been modified since approval. Re-approval required.',
+        messageVi: 'Nội dung hành động đã bị thay đổi sau khi phê duyệt. Yêu cầu phê duyệt lại.',
+      };
+      return {
+        ok: false,
+        actionId: action.id,
+        executionMode: action.executionMode,
+        message: 'Action payload has been modified since approval. Re-approval required.',
+        messageVi: 'Nội dung hành động đã bị thay đổi sau khi phê duyệt. Yêu cầu phê duyệt lại.',
+        executedAt: new Date().toISOString(),
+      };
+    }
+
+    // FIX E & FIX 7: Ensure valid recipient email for Gmail Draft actions
     if (action.actionType === 'GMAIL_DRAFT') {
       const email = action.payload?.recipientEmail;
       if (!email || typeof email !== 'string' || email.trim() === '') {
         action.executionStatus = 'FAILED';
+        action.executionResult = {
+          executedAt: new Date().toISOString(),
+          message: 'Recipient email address is required before drafting email.',
+          messageVi: 'Thiếu địa chỉ email người nhận. Vui lòng cung cấp email nhà cung cấp trước khi tạo thư nháp.',
+        };
         return {
           ok: false,
           actionId: action.id,
@@ -81,20 +124,6 @@ export class WorkspaceExecutionService {
           executedAt: new Date().toISOString(),
         };
       }
-    }
-
-    // Verify action payload has not been modified since approval (FIX 2)
-    const currentPayloadHash = computeDataHash(action.payload);
-    const isRealHash = typeof action.payloadHash === 'string' && /^[0-9a-f]{16}$/i.test(action.payloadHash);
-    if (isRealHash && action.payloadHash !== currentPayloadHash) {
-      return {
-        ok: false,
-        actionId: action.id,
-        executionMode: action.executionMode,
-        message: 'Action payload has been modified since approval. Re-approval required.',
-        messageVi: 'Nội dung hành động đã bị thay đổi sau khi phê duyệt. Yêu cầu phê duyệt lại.',
-        executedAt: new Date().toISOString(),
-      };
     }
 
     // 2. Concurrency / duplicate guard

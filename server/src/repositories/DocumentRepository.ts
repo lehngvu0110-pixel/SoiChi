@@ -76,9 +76,11 @@ export class DocumentRepository {
    * Avoids duplicate registration and self-registration.
    */
   public addExistingDocument(doc: ExtractedDocumentData, workflowId?: string): void {
+    // FIX 6: Only compare workflowId when both are present non-empty strings.
+    // Two undefined/falsy workflow IDs must not cause different documents to be discarded.
     const isAlreadyRegistered = this.registeredDocuments.some(
       (entry) =>
-        entry.workflowId === workflowId ||
+        Boolean(workflowId && entry.workflowId && entry.workflowId === workflowId) ||
         (entry.doc.documentNumber === doc.documentNumber &&
           entry.doc.supplierTaxId === doc.supplierTaxId &&
           entry.doc.issueDate === doc.issueDate)

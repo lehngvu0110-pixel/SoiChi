@@ -52,6 +52,21 @@ export const ExtractedDocumentDataSchema = z.object({
 
 export type ExtractedDocumentData = z.infer<typeof ExtractedDocumentDataSchema>;
 
+/**
+ * Resolves any duplicate or missing line item IDs while preserving line item order and financial data.
+ */
+export function ensureUniqueLineItemIds(items: ExtractedLineItem[]): ExtractedLineItem[] {
+  const seenIds = new Set<string>();
+  return items.map((item, idx) => {
+    let cleanId = item.id ? item.id.trim() : '';
+    if (!cleanId || seenIds.has(cleanId)) {
+      cleanId = cleanId ? `${cleanId}-${idx + 1}` : `item-${idx + 1}`;
+    }
+    seenIds.add(cleanId);
+    return { ...item, id: cleanId };
+  });
+}
+
 export interface HistoricalMatch {
   id: string;
   productId: string;

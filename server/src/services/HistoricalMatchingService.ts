@@ -76,8 +76,14 @@ export class HistoricalMatchingService {
    */
   public matchDocument(doc: ExtractedDocumentData): HistoricalMatch[] {
     const matches: HistoricalMatch[] = [];
+    const seenIds = new Set<string>();
 
-    for (const item of doc.lineItems) {
+    for (let i = 0; i < doc.lineItems.length; i++) {
+      const item = doc.lineItems[i];
+      if (!item.id || item.id.trim() === '' || seenIds.has(item.id)) {
+        item.id = item.id ? `${item.id}-${i + 1}` : `item-${i + 1}`;
+      }
+      seenIds.add(item.id);
       const match = this.matchLineItem(doc.supplierTaxId, item);
       matches.push(match);
     }
@@ -267,8 +273,8 @@ export class HistoricalMatchingService {
     // 3. Find numbers explicitly followed by the baseUnit or a recognized counting unit
     // E.g. in "Hộp 2 lớp 12 cái", cleanedText is "Hộp   12 cái", matching 12!
     if (normBase) {
-      const baseRegex = new RegExp(`(\\d+)\\s*${normBase}(?=\\s|$|[^\\p{L}\\p{N}])`, 'gui');
-      const baseMatch = cleanedText.match(baseRegex);
+      const baseRegex = new RegExp(`(\\d+)\\s*${normBase}(?=\\s|$|[^\\p{L}\\p{N}])`, 'ui');
+      const baseMatch = baseRegex.exec(cleanedText);
       if (baseMatch && baseMatch[1]) {
         const val = parseInt(baseMatch[1], 10);
         if (!isNaN(val) && val > 0) {
@@ -277,9 +283,9 @@ export class HistoricalMatchingService {
       }
     }
 
-    // 4. Try matching "X cái/hộp" or "X ream/thùng"
-    const perPattern = new RegExp(`(\\d+)\\s*(${countingUnits.join('|')})?\\s*[/]\\s*(thùng|hộp|gói|kiện|lốc)`, 'gui');
-    const perMatch = cleanedText.match(perPattern);
+    // 4. Try matching "X cái/hộp" or "X ream/thùng" (FIX 4: use non-global RegExp with exec to capture group)
+    const perPattern = new RegExp(`(\\d+)\\s*(?:${countingUnits.join('|')})?\\s*[/]\\s*(?:thùng|hộp|gói|kiện|lốc)`, 'ui');
+    const perMatch = perPattern.exec(cleanedText);
     if (perMatch && perMatch[1]) {
       const val = parseInt(perMatch[1], 10);
       if (!isNaN(val) && val > 0) {
@@ -287,11 +293,11 @@ export class HistoricalMatchingService {
       }
     }
 
-    // 5. Match standard container patterns: "Thùng 12 ream", "Hộp 10 vỉ"
-    const containerPattern = new RegExp(`(thùng|hộp|gói|kiện|lốc|pallet)\\s+(\\d+)\\s*(${countingUnits.join('|')})?`, 'gui');
-    const containerMatch = cleanedText.match(containerPattern);
-    if (containerMatch && containerMatch[2]) {
-      const val = parseInt(containerMatch[2], 10);
+    // 5. Match standard container patterns: "Thùng 12 ream", "Hộp 10 vỉ" (FIX 4: use non-global RegExp with exec)
+    const containerPattern = new RegExp(`(?:thùng|hộp|gói|kiện|lốc|pallet)\\s+(\\d+)(?:\\s*(?:${countingUnits.join('|')}))?`, 'ui');
+    const containerMatch = containerPattern.exec(cleanedText);
+    if (containerMatch && containerMatch[1]) {
+      const val = parseInt(containerMatch[1], 10);
       if (!isNaN(val) && val > 0) {
         return { unitsPerPackage: val, isAmbiguous: false };
       }

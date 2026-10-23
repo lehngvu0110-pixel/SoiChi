@@ -5,6 +5,7 @@ import { HumanVerificationService } from '../src/services/HumanVerificationServi
 import { ActionProposalService } from '../src/services/ActionProposalService.js';
 import { WorkspaceExecutionService } from '../src/services/WorkspaceExecutionService.js';
 import { AuditTrailService } from '../src/services/AuditTrailService.js';
+import { computeDataHash } from '../src/utils/hashUtils.js';
 import { 
   SCENARIO_A_FIXTURE, 
   SCENARIO_B_FIXTURE, 
@@ -233,7 +234,7 @@ describe('SoiChi AI — Production Quality MVP Test Suite (Part 14)', () => {
       executionMode: 'SIMULATED' as const,
       approvalStatus: 'PENDING' as const, // NOT approved
       executionStatus: 'NOT_EXECUTED' as const,
-      payloadHash: 'hash-abc',
+      payloadHash: computeDataHash({ recipientEmail: 'test@example.com' }),
       approvedVersion: 1,
     };
 
@@ -254,7 +255,7 @@ describe('SoiChi AI — Production Quality MVP Test Suite (Part 14)', () => {
       executionMode: 'SIMULATED' as const,
       approvalStatus: 'APPROVED' as const,
       executionStatus: 'NOT_EXECUTED' as const,
-      payloadHash: 'hash-abc',
+      payloadHash: computeDataHash({ recipientEmail: 'test@example.com' }),
       approvedVersion: 1, // Approved for v1
     };
 
@@ -266,17 +267,18 @@ describe('SoiChi AI — Production Quality MVP Test Suite (Part 14)', () => {
 
   // TEST 11: Repeated clicks do not create independent duplicate execution requests
   it('11: Repeated concurrent clicks do not create duplicate execution requests', async () => {
+    const sheetsPayload = { sheetName: 'SoChiTieu' };
     const action = {
       id: 'act-concurrent',
       actionType: 'SHEETS_RECORD' as const,
       targetService: 'Google Sheets' as const,
       title: 'Append sheet',
       titleVi: 'Ghi nhật ký',
-      payload: { sheetName: 'SoChiTieu' },
+      payload: sheetsPayload,
       executionMode: 'SIMULATED' as const,
       approvalStatus: 'APPROVED' as const,
       executionStatus: 'NOT_EXECUTED' as const,
-      payloadHash: 'hash-123',
+      payloadHash: computeDataHash(sheetsPayload),
       approvedVersion: 1,
     };
 
@@ -292,17 +294,18 @@ describe('SoiChi AI — Production Quality MVP Test Suite (Part 14)', () => {
 
   // TEST 12: Simulated Mode performs no real Google Workspace writes
   it('12: Simulated Mode performs no real Google Workspace writes and returns simulated identifier', async () => {
+    const emailPayload = { recipientEmail: 'supplier@abctech.vn' };
     const action = {
       id: 'act-simulated-mode',
       actionType: 'GMAIL_DRAFT' as const,
       targetService: 'Gmail' as const,
       title: 'Draft email',
       titleVi: 'Soạn thư nháp',
-      payload: { recipientEmail: 'supplier@abctech.vn' },
+      payload: emailPayload,
       executionMode: 'SIMULATED' as const,
       approvalStatus: 'APPROVED' as const,
       executionStatus: 'NOT_EXECUTED' as const,
-      payloadHash: 'hash-sim',
+      payloadHash: computeDataHash(emailPayload),
       approvedVersion: 1,
     };
 

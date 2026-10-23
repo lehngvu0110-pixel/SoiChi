@@ -181,12 +181,15 @@ export const DocumentWorkflowPage: React.FC = () => {
           setError(`Thực thi hoàn tất với cảnh báo:\n${executionFailures.join('\n')}`);
         }
 
-        const allApprovedSucceeded = final.proposedActions
-          .filter(a => a.approvalStatus === 'APPROVED')
-          .every(a => a.executionStatus === 'SUCCESS');
+        // FIX 7: Separate approval state from execution outcome.
+        // A partially failed batch must stay on Gate 4 so user can see which action failed and retry.
+        const finalApprovedActions = final.proposedActions.filter(a => a.approvalStatus === 'APPROVED');
+        const allApprovedSucceeded = finalApprovedActions.length > 0 && finalApprovedActions.every(a => a.executionStatus === 'SUCCESS');
 
-        if (allApprovedSucceeded && final.proposedActions.some(a => a.approvalStatus === 'APPROVED')) {
+        if (allApprovedSucceeded) {
           setActiveGate(5); // Complete
+        } else {
+          setActiveGate(4); // Stay on Gate 4 with failure banners visible
         }
       }
     } catch (err: any) {
@@ -204,8 +207,11 @@ export const DocumentWorkflowPage: React.FC = () => {
       await api.executeAction(workflow.id, actionId);
       const updated = await api.getDocument(workflow.id);
       setWorkflow(updated);
-      if (updated.proposedActions.every(a => a.executionStatus === 'SUCCESS')) {
+      const approvedActions = updated.proposedActions.filter(a => a.approvalStatus === 'APPROVED');
+      if (approvedActions.length > 0 && approvedActions.every(a => a.executionStatus === 'SUCCESS')) {
         setActiveGate(5);
+      } else {
+        setActiveGate(4);
       }
     } catch (err: any) {
       setError(err.message);

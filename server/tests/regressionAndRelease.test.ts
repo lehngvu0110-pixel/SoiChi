@@ -56,7 +56,7 @@ describe('SoiChi AI — Pre-Release Stabilization & Regression Test Suite (Stage
           executionMode: 'SIMULATED',
           approvalStatus: 'APPROVED',
           executionStatus: 'NOT_EXECUTED',
-          payloadHash: 'hash-stable',
+          payloadHash: computeDataHash({ recipientEmail: 'supplier@test.vn' }),
           approvedVersion: 1,
         },
       ],
@@ -101,7 +101,7 @@ describe('SoiChi AI — Pre-Release Stabilization & Regression Test Suite (Stage
           executionMode: 'SIMULATED',
           approvalStatus: 'APPROVED',
           executionStatus: 'NOT_EXECUTED',
-          payloadHash: 'hash-edit',
+          payloadHash: computeDataHash({ recipientEmail: 'supplier@test.vn' }),
           approvedVersion: 1,
         },
       ],
@@ -367,7 +367,7 @@ describe('SoiChi AI — Pre-Release Stabilization & Regression Test Suite (Stage
           executionMode: 'SIMULATED',
           approvalStatus: 'PENDING',
           executionStatus: 'NOT_EXECUTED',
-          payloadHash: 'hash-valid',
+          payloadHash: computeDataHash({}),
           approvedVersion: 1,
         },
       ],
@@ -453,7 +453,7 @@ describe('SoiChi AI — Pre-Release Stabilization & Regression Test Suite (Stage
         message: 'Prior success',
         messageVi: 'Đã thực thi trước đó',
       },
-      payloadHash: 'hash-success',
+      payloadHash: computeDataHash({ sheetName: 'SoChiTieu' }),
       approvedVersion: 1,
     };
 
@@ -498,7 +498,7 @@ describe('SoiChi AI — Pre-Release Stabilization & Regression Test Suite (Stage
       executionMode: 'SIMULATED' as const,
       approvalStatus: 'APPROVED' as const,
       executionStatus: 'NOT_EXECUTED' as const,
-      payloadHash: 'hash-empty',
+      payloadHash: computeDataHash({ recipientEmail: '', subject: 'Test' }),
       approvedVersion: 1,
     };
 
@@ -956,5 +956,361 @@ describe('SoiChi AI — Pre-Release Stabilization & Regression Test Suite (Stage
     };
 
     expect(computeDataHash(objA)).toBe(computeDataHash(objB));
+  });
+
+  // TEST 25: Cross-supplier matching rejection (FIX 1)
+  it('TEST 25: Identical product name from different supplier tax ID never becomes an automatic price baseline', () => {
+    // Competitor selling exact same product name as ABC Tech's Switch X100, but with different tax ID
+    const competitorDoc: ExtractedDocumentData = {
+      ...SCENARIO_A_FIXTURE,
+      supplierName: 'Công ty Cổ phần Thiết Bị Viễn Thông Phương Đông',
+      supplierTaxId: '0109999999', // Different Tax ID from ABC Tech (0108998877)
+      documentNumber: 'HĐ-2026-PD-101',
+      lineItems: [
+        {
+          id: 'item-pd-1',
+          description: 'Thiết bị mạng Switch X100 Network Device', // Identical name to ABC Tech
+          quantity: 10,
+          unit: 'cái',
+          unitPrice: 650000,
+          discount: 0,
+          vatRate: 10,
+          lineTotal: 6500000,
+        },
+      ],
+      totalAmount: 7150000,
+    };
+
+    const matches = matchingService.matchDocument(competitorDoc);
+    expect(matches).toHaveLength(1);
+    expect(matches[0].isMatched).toBe(false);
+    expect(matches[0].manualBaseline).toBe(true);
+    expect(matches[0].notes).toContain('Phát hiện sản phẩm tương tự từ nhà cung cấp khác');
+
+    // Risk Engine evaluation must NOT calculate a price increase against ABC Tech's baseline
+    const findings = riskEngine.evaluate(competitorDoc, matches);
+    const priceFinding = findings.find(f => f.ruleId === 'PRICE_INCREASE' && f.severity !== 'INFO');
+    expect(priceFinding).toBeUndefined();
+
+    // Must produce INSUFFICIENT_EVIDENCE
+    const insufficientFinding = findings.find(f => f.ruleId === 'INSUFFICIENT_EVIDENCE');
+    expect(insufficientFinding).toBeDefined();
+    expect(insufficientFinding?.explanationVi).toContain('Chưa đủ dữ liệu lịch sử');
+  });
+
+  // TEST 26: Duplicate line-item IDs resolution & unique finding IDs (FIX 3)
+  it('TEST 26: Duplicate line-item IDs are safely resolved and produce unique risk finding IDs', () => {
+    // Two identical items appearing on different lines with the same initial ID
+    const docWithDuplicateLines: ExtractedDocumentData = {
+      ...SCENARIO_A_FIXTURE,
+      lineItems: [
+        {
+          id: 'item-dup',
+          description: 'Thiết bị mạng Switch X100 Network Device',
+          quantity: 10,
+          unit: 'cái',
+          unitPrice: 638000,
+          discount: 0,
+          vatRate: 10,
+          lineTotal: 6380000,
+        },
+        {
+          id: 'item-dup', // Duplicate ID!
+          description: 'Thiết bị mạng Switch X100 Network Device',
+          quantity: 10,
+          unit: 'cái',
+          unitPrice: 638000,
+          discount: 0,
+          vatRate: 10,
+          lineTotal: 6380000,
+        },
+      ],
+      totalAmount: 14036000,
+    };
+
+    const matches = matchingService.matchDocument(docWithDuplicateLines);
+    // Both items must have unique IDs after matching
+    expect(docWithDuplicateLines.lineItems[0].id).not.toBe(docWithDuplicateLines.lineItems[1].id);
+
+    const findings = riskEngine.evaluate(docWithDuplicateLines, matches);
+    // All finding IDs must be unique
+    const findingIds = findings.map(f => f.id);
+    const uniqueIds = new Set(findingIds);
+    expect(uniqueIds.size).toBe(findingIds.length);
+
+    // Verify Gate 3 can review finding 1 without altering finding 2
+    const workflow: DocumentWorkflowState = {
+      id: 'doc-dup-lines-wf',
+      filename: 'invoice.pdf',
+      mimeType: 'application/pdf',
+      fileSize: 1024,
+      version: 1,
+      currentGate: 3,
+      gateStatuses: { 1: 'VERIFIED', 2: 'VERIFIED', 3: 'AWAITING_HUMAN', 4: 'NOT_STARTED' },
+      historicalMatches: matches,
+      riskFindings: findings,
+      proposedActions: [],
+      verificationEvents: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const priceFindings = findings.filter(f => f.ruleId === 'PRICE_INCREASE' && f.severity !== 'INFO');
+    expect(priceFindings.length).toBeGreaterThanOrEqual(2);
+
+    // Accept finding 1, reject finding 2
+    verificationService.verifyGate3(
+      workflow,
+      [
+        { id: priceFindings[0].id, reviewStatus: 'ACCEPTED' },
+        { id: priceFindings[1].id, reviewStatus: 'REJECTED', rejectionReason: 'Separate quotation exists' },
+      ],
+      'auditor-1'
+    );
+
+    expect(workflow.riskFindings.find(f => f.id === priceFindings[0].id)?.reviewStatus).toBe('ACCEPTED');
+    expect(workflow.riskFindings.find(f => f.id === priceFindings[1].id)?.reviewStatus).toBe('REJECTED');
+  });
+
+  // TEST 27: Strict action payload hash validation (FIX 2)
+  it('TEST 27: WorkspaceExecutionService strictly rejects missing, malformed, and tampered payload hashes', async () => {
+    const validPayload = { sheetName: 'SoChiTieu', rowValues: ['2026-03-20', 'HD-001', 5000000] };
+    const validHash = computeDataHash(validPayload);
+
+    const baseAction = {
+      id: 'act-strict-hash',
+      actionType: 'SHEETS_RECORD' as const,
+      targetService: 'Google Sheets' as const,
+      title: 'Append row',
+      titleVi: 'Ghi sổ',
+      payload: validPayload,
+      executionMode: 'SIMULATED' as const,
+      approvalStatus: 'APPROVED' as const,
+      executionStatus: 'NOT_EXECUTED' as const,
+      payloadHash: validHash,
+      approvedVersion: 1,
+    };
+
+    // 1. Missing payload hash
+    const missingHashAction = { ...baseAction, payloadHash: undefined as any };
+    const res1 = await executionService.executeAction(missingHashAction, 1, 'user-1');
+    expect(res1.ok).toBe(false);
+    expect(res1.messageVi).toContain('không hợp lệ hoặc bị thiếu');
+    expect(missingHashAction.executionStatus).toBe('FAILED');
+
+    // 2. Malformed non-hex hash (legacy dummy string)
+    const malformedHashAction = { ...baseAction, payloadHash: 'not-a-valid-hex!' };
+    const res2 = await executionService.executeAction(malformedHashAction, 1, 'user-1');
+    expect(res2.ok).toBe(false);
+    expect(res2.messageVi).toContain('không hợp lệ hoặc bị thiếu');
+
+    // 3. Tampered payload
+    const tamperedAction = {
+      ...baseAction,
+      payload: { ...validPayload, sheetName: 'TAMPERED_SHEET_NAME' },
+    };
+    const res3 = await executionService.executeAction(tamperedAction, 1, 'user-1');
+    expect(res3.ok).toBe(false);
+    expect(res3.messageVi).toContain('đã bị thay đổi sau khi phê duyệt');
+
+    // 4. Valid hash execution succeeds
+    const validAction = { ...baseAction };
+    const res4 = await executionService.executeAction(validAction, 1, 'user-1');
+    expect(res4.ok).toBe(true);
+    expect(validAction.executionStatus).toBe('SUCCESS');
+  });
+
+  // TEST 28: Strict demo identity isolation (FIX 5)
+  it('TEST 28: Real-mode document never receives demo email even if supplier tax ID matches ABC Tech', () => {
+    // Real document uploaded with ABC Tech tax ID and doc number, but isDemoScenario is undefined
+    const realDocMatchingIdentifiers: ExtractedDocumentData = {
+      ...SCENARIO_A_FIXTURE,
+      documentNumber: 'BG-2026-0318-ABC',
+      supplierTaxId: '0108998877',
+    };
+
+    const realWorkflow: DocumentWorkflowState = {
+      id: 'doc-real-abc-upload',
+      filename: 'real-upload.pdf',
+      mimeType: 'application/pdf',
+      fileSize: 2048,
+      version: 1,
+      currentGate: 3,
+      gateStatuses: { 1: 'VERIFIED', 2: 'VERIFIED', 3: 'VERIFIED', 4: 'NOT_STARTED' },
+      historicalMatches: [],
+      riskFindings: [
+        {
+          id: 'risk-1',
+          ruleId: 'PRICE_INCREASE',
+          severity: 'HIGH',
+          title: 'Increase',
+          titleVi: 'Tăng giá',
+          evidence: { potentialExposure: 2760000, unitDiff: 138000 },
+          calculation: { formula: '', inputs: {}, result: '+27.6%' },
+          explanation: '',
+          explanationVi: '',
+          suggestedAction: '',
+          suggestedActionVi: '',
+          reviewStatus: 'ACCEPTED',
+        },
+      ],
+      proposedActions: [],
+      verificationEvents: [],
+      isDemoScenario: undefined, // Real mode!
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const proposals = proposalService.generateProposals(realWorkflow, realDocMatchingIdentifiers);
+    const emailAction = proposals.find(p => p.actionType === 'GMAIL_DRAFT');
+    expect(emailAction).toBeDefined();
+    // Must be empty string, NOT kinhdoanh@abctech.vn!
+    expect(emailAction?.payload.recipientEmail).toBe('');
+  });
+
+  // TEST 29: Packaging regex fallback formats (FIX 4)
+  it('TEST 29: parseUnitsPerPackage handles "12 ream/thùng", "Thùng 12 ream", and modifier patterns correctly', () => {
+    // "12 ream/thùng"
+    const p1 = matchingService.parseUnitsPerPackage('12 ream/thùng', 'ream');
+    expect(p1.unitsPerPackage).toBe(12);
+    expect(p1.isAmbiguous).toBe(false);
+
+    // "Thùng 12 ream"
+    const p2 = matchingService.parseUnitsPerPackage('Thùng 12 ream', 'ream');
+    expect(p2.unitsPerPackage).toBe(12);
+    expect(p2.isAmbiguous).toBe(false);
+
+    // "Hộp 2 lớp 12 cái"
+    const p3 = matchingService.parseUnitsPerPackage('Hộp 2 lớp 12 cái', 'cái');
+    expect(p3.unitsPerPackage).toBe(12);
+    expect(p3.isAmbiguous).toBe(false);
+
+    // "Lịch để bàn 2026"
+    const p4 = matchingService.parseUnitsPerPackage('Lịch để bàn 2026', 'cái');
+    expect(p4.unitsPerPackage).toBe(1);
+    expect(p4.isAmbiguous).toBe(false);
+
+    // Empty string
+    const p5 = matchingService.parseUnitsPerPackage('', 'cái');
+    expect(p5.unitsPerPackage).toBe(1);
+    expect(p5.isAmbiguous).toBe(false);
+
+    // Multiple conflicting quantities
+    const p6 = matchingService.parseUnitsPerPackage('Hộp 10 vỉ 50 viên', 'viên');
+    expect(p6.isAmbiguous).toBe(true);
+  });
+
+  // TEST 30: Document registration without workflowId (FIX 6)
+  it('TEST 30: Multiple distinct documents without workflow IDs are all registered without being dropped', () => {
+    docRepository.clear();
+
+    const docA: ExtractedDocumentData = {
+      ...SCENARIO_A_FIXTURE,
+      documentNumber: 'DOC-NO-WF-001',
+      supplierTaxId: '0101111111',
+      issueDate: '2026-03-01',
+    };
+
+    const docB: ExtractedDocumentData = {
+      ...SCENARIO_A_FIXTURE,
+      documentNumber: 'DOC-NO-WF-002',
+      supplierTaxId: '0102222222',
+      issueDate: '2026-03-02',
+    };
+
+    // Register docA without workflowId
+    docRepository.addExistingDocument(docA);
+    // Register docB without workflowId
+    docRepository.addExistingDocument(docB);
+
+    const registered = docRepository.getExistingDocuments();
+    expect(registered.some(d => d.documentNumber === 'DOC-NO-WF-001')).toBe(true);
+    expect(registered.some(d => d.documentNumber === 'DOC-NO-WF-002')).toBe(true);
+  });
+
+  // TEST 31: Partial action execution and recovery (FIX 7)
+  it('TEST 31: Partial action execution retains valid approvals and allows recovery of failed action', async () => {
+    // Action 1: Sheets record (valid -> will succeed)
+    const sheetsPayload = { sheetName: 'SoChiTieu', rowValues: ['2026-03-20'] };
+    const action1 = {
+      id: 'act-batch-1',
+      actionType: 'SHEETS_RECORD' as const,
+      targetService: 'Google Sheets' as const,
+      title: 'Append row',
+      titleVi: 'Ghi sổ',
+      payload: sheetsPayload,
+      executionMode: 'SIMULATED' as const,
+      approvalStatus: 'APPROVED' as const,
+      executionStatus: 'NOT_EXECUTED' as const,
+      payloadHash: computeDataHash(sheetsPayload),
+      approvedVersion: 1,
+    };
+
+    // Action 2: Gmail draft with missing recipient (will fail)
+    const emailPayload = { recipientEmail: '', subject: 'Price check' };
+    const action2 = {
+      id: 'act-batch-2',
+      actionType: 'GMAIL_DRAFT' as const,
+      targetService: 'Gmail' as const,
+      title: 'Draft email',
+      titleVi: 'Soạn thư',
+      payload: emailPayload,
+      executionMode: 'SIMULATED' as const,
+      approvalStatus: 'APPROVED' as const,
+      executionStatus: 'NOT_EXECUTED' as const,
+      payloadHash: computeDataHash(emailPayload),
+      approvedVersion: 1,
+    };
+
+    // Execute action 1 -> SUCCESS
+    const res1 = await executionService.executeAction(action1, 1, 'manager-1');
+    expect(res1.ok).toBe(true);
+    expect(action1.executionStatus).toBe('SUCCESS');
+    expect(action1.approvalStatus).toBe('APPROVED');
+
+    // Execute action 2 -> FAILED
+    const res2 = await executionService.executeAction(action2, 1, 'manager-1');
+    expect(res2.ok).toBe(false);
+    expect(action2.executionStatus).toBe('FAILED');
+    expect(action2.approvalStatus).toBe('APPROVED'); // Approval is preserved!
+    expect(action2.executionResult?.messageVi).toContain('Thiếu địa chỉ email người nhận');
+
+    // Re-executing action 1 must be idempotent (no duplicate writes)
+    const res1Again = await executionService.executeAction(action1, 1, 'manager-1');
+    expect(res1Again.ok).toBe(true);
+    expect(res1Again.messageVi).toContain('Đảm bảo tính lũy kế');
+
+    // Now fix action 2's email and payloadHash
+    action2.payload.recipientEmail = 'supplier@realcompany.vn';
+    action2.payloadHash = computeDataHash(action2.payload);
+
+    // Re-execute action 2 -> now SUCCESS!
+    const res2Retry = await executionService.executeAction(action2, 1, 'manager-1');
+    expect(res2Retry.ok).toBe(true);
+    expect(action2.executionStatus).toBe('SUCCESS');
+  });
+
+  // TEST 32: Simulated actions never make external network calls
+  it('TEST 32: Simulated mode produces deterministic mock resource IDs without external API calls', async () => {
+    const calendarPayload = { summary: 'Hạn thanh toán', dueDate: '2026-03-25' };
+    const simulatedAction = {
+      id: 'act-simulated-only',
+      actionType: 'CALENDAR_REMINDER' as const,
+      targetService: 'Google Calendar' as const,
+      title: 'Reminder',
+      titleVi: 'Nhắc hẹn',
+      payload: calendarPayload,
+      executionMode: 'SIMULATED' as const,
+      approvalStatus: 'APPROVED' as const,
+      executionStatus: 'NOT_EXECUTED' as const,
+      payloadHash: computeDataHash(calendarPayload),
+      approvedVersion: 1,
+    };
+
+    const res = await executionService.executeAction(simulatedAction, 1, 'tester');
+    expect(res.ok).toBe(true);
+    expect(res.executionMode).toBe('SIMULATED');
+    expect(res.externalResourceId).toMatch(/^simulated-event-act-simulated-only/);
+    expect(res.messageVi).toContain('Chế độ mô phỏng an toàn');
   });
 });

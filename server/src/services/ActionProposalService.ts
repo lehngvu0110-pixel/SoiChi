@@ -107,9 +107,9 @@ Rất mong nhận được phản hồi bằng văn bản từ Quý công ty tr�
 Trân trọng cảm ơn,
 Bộ phận Thu mua & Tài chính`;
 
-      // FIX E: Only use synthetic demo email for the specific ABC Tech demo scenario
-      const isDemoScenarioA = workflow.isDemoScenario === 'SCENARIO_A' || 
-        (docData.supplierTaxId === '0108998877' && docData.documentNumber === 'BG-2026-0318-ABC');
+      // FIX 5: Strictly isolate demo identity using trusted workflow metadata only.
+      // Real uploaded documents must never receive synthetic demo email by coincidence.
+      const isDemoScenarioA = workflow.isDemoScenario === 'SCENARIO_A';
       const recipientEmail = isDemoScenarioA ? 'kinhdoanh@abctech.vn' : '';
 
       const payload = {

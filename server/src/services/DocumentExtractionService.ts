@@ -17,7 +17,7 @@ export class DocumentExtractionService {
 
   constructor() {
     this.apiKey = process.env.GEMINI_API_KEY || '';
-    this.modelName = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+    this.modelName = process.env.GEMINI_MODEL || 'gemini-3.5-flash';
   }
 
   public isApiKeyConfigured(): boolean {

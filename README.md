@@ -5,7 +5,7 @@
 > **Submission:** Google DevFest Cloud Buildathon Hanoi 2026
 
 [![Built with Node.js & TypeScript](https://img.shields.io/badge/Full--Stack-TypeScript-3178C6?logo=typescript)](https://www.typescriptlang.org/)
-[![Powered by Google Gemini 2.5](https://img.shields.io/badge/Gemini-2.5_Flash-4285F4?logo=google)](https://aistudio.google.com/)
+[![Powered by Google Gemini 3.5](https://img.shields.io/badge/Gemini-3.5_Flash-4285F4?logo=google)](https://aistudio.google.com/)
 [![React 18 & Vite](https://img.shields.io/badge/Frontend-React_18_+_Vite-61DAFB?logo=react)](https://vitejs.dev/)
 [![Tailwind CSS](https://img.shields.io/badge/Styling-Tailwind_CSS-38B2AC?logo=tailwind-css)](https://tailwindcss.com/)
 [![Target: Google Cloud Run](https://img.shields.io/badge/Deployment-Cloud_Run-4285F4?logo=google-cloud)](https://cloud.google.com/run)
@@ -61,7 +61,7 @@ The application includes a prominent **"Trải nghiệm Demo 90 giây"** button 
 - **Frontend:** React 18, TypeScript, Vite, Tailwind CSS, Lucide React, Recharts.
 - **Backend:** Node.js, Express, TypeScript, Zod, Decimal.js, `@google/genai` SDK, `pdf-lib`.
 - **Google Cloud Services:**
-  - Gemini API (Multimodal 2.5 Flash / 1.5 Flash).
+  - Gemini API (Multimodal 3.5 Flash).
   - Google Cloud Run (Containerized deployment).
   - Gmail API (Draft generation).
   - Google Sheets API (Audit ledger).

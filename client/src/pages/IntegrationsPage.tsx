@@ -65,7 +65,7 @@ export const IntegrationsPage: React.FC = () => {
           </div>
 
           <div className="pt-3 border-t border-slate-100 text-xs space-y-1.5 text-slate-600">
-            <div>Mô hình cấu hình: <strong className="font-mono text-teal-700">{health?.model || 'gemini-2.5-flash'}</strong></div>
+            <div>Mô hình cấu hình: <strong className="font-mono text-teal-700">{health?.model || 'gemini-3.5-flash'}</strong></div>
             <div className="text-[11px] text-slate-500">{health?.integrations?.gemini?.noteVi}</div>
           </div>
         </div>

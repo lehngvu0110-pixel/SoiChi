@@ -57,3 +57,37 @@ it('separates an explicit vendor update from payment review',()=>{
   expect(ws.create([changed]).finding.status).toBe('MATCH');
   expect(ws.get(held.id).finding.status).toBe('VERIFY');
 });
+describe('evidence reconciliation and audit',()=>{
+  it('keeps both conflicting sources and never lets a selected source skip independent verification',()=>{
+    const ws=new PayGuardWorkspace();
+    const c=ws.create([evidence,{...changed,source:'Email'}]);
+    expect(()=>ws.resolve(c.id,1,'reviewer',0,'Đã chọn nguồn hóa đơn gốc.')).toThrow();
+    ws.resolve(c.id,1,'maker',0,'Chọn hóa đơn gốc, giữ lại email làm bằng chứng.');
+    expect(c.version).toBe(2);
+    expect(c.evidence).toHaveLength(2);
+    expect(c.resolution?.source).toBe(evidence.source);
+    expect(c.finding.status).toBe('MATCH');
+    expect(()=>ws.decide(c.id,2,'reviewer','APPROVED')).toThrow();
+    ws.verify(c.id,2,'maker','CONFIRMED','Đã xác minh qua đầu mối trong danh bạ.');
+    expect(ws.decide(c.id,2,'reviewer','APPROVED').decision).toBe('APPROVED');
+  });
+  it('retains the independent verification requirement after editing a conflicting case',()=>{
+    const ws=new PayGuardWorkspace();
+    const c=ws.create([evidence,{...changed,source:'Email'}]);
+    expect(()=>ws.edit(c.id,1,'maker',[evidence])).toThrow();
+    ws.edit(c.id,1,'maker',[evidence,{...evidence,source:'Email'}]);
+    expect(c.finding.status).toBe('MATCH');
+    expect(()=>ws.decide(c.id,2,'reviewer','APPROVED')).toThrow();
+  });
+  it('shows exactly what changed and skips nonmaterial no-op edits',()=>{
+    const ws=new PayGuardWorkspace();
+    const c=ws.create([evidence]);
+    ws.decide(c.id,1,'reviewer','APPROVED');
+    ws.edit(c.id,1,'maker',[{...evidence,account:'0012 345678'}]);
+    expect(c.version).toBe(1);
+    ws.edit(c.id,1,'maker',[{...changed,amount:25000}]);
+    expect(c.audit.at(-1)?.action).toBe('DECISION_INVALIDATED');
+    expect(c.audit.at(-1)?.changes?.map(x=>x.field)).toEqual(['account','amount']);
+    expect(c.audit.at(-1)?.changes?.[0]?.before).toBe('•••• 5678');
+  });
+});

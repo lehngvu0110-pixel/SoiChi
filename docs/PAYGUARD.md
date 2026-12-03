@@ -29,3 +29,8 @@ Build from the PayGuard branch with the existing Dockerfile. Set PAYGUARD_ONLY=1
 - In another terminal, after starting the built server, run `npx playwright install chromium` then `PAYGUARD_URL=http://127.0.0.1:5000 node tests/e2e-payguard.mjs`. Optional: set CHROMIUM_PATH to an installed Chromium executable.
 - Structured rule evaluation: `node --import tsx tests/eval-payguard.ts`. The included cases evaluate rule logic, not model extraction or human performance.
 - Before submitting, verify Gemini live on a newly created synthetic document against the deployed URL; only then insert the public link in the judge guide. Remove the draft marker.
+
+## Review upgrades
+- Conflicting sources: select a source and record the reason without removing the other source. The reviewer cannot approve until the maker logs independent verification, even if the selected source matches the directory.
+- Audit detail: material edits record the source and before/after values; account numbers are masked. Formatting-only edits do not cancel a valid decision.
+- Queue: filter by cases that need action or are completed. The same browser tab recovers its workspace after refresh while the demo process and session are alive. Uploaded file previews remain browser-local and are lost on refresh. The demo is not persistent across server restarts.

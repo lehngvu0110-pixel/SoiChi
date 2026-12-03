@@ -64,12 +64,13 @@ export function payguardRouter(){
   });
   router.post('/cases/:id/:action',(req,res)=>{
     const action=req.params.action;
-    if(!['edit','verify','decision','vendor'].includes(action))return res.sendStatus(404);
-    const a=auth(req,res,action==='edit'||action==='verify'?'maker':'reviewer');if(!a)return;
+    if(!['edit','resolve','verify','decision','vendor'].includes(action))return res.sendStatus(404);
+    const a=auth(req,res,action==='edit'||action==='verify'||action==='resolve'?'maker':'reviewer');if(!a)return;
     const w=a.session.workspace,id=req.params.id;
     try{
       const v=version.parse(req.body?.version);
       if(action==='edit')return res.json(w.edit(id,v,a.role,evidenceList.parse(req.body.evidence)));
+      if(action==='resolve')return res.json(w.resolve(id,v,a.role,z.number().int().min(0).max(1).parse(req.body.sourceIndex),z.string().trim().min(10).max(500).parse(req.body.note)));
       if(action==='verify')return res.json(w.verify(id,v,a.role,z.enum(['CONFIRMED','DENIED']).parse(req.body.outcome),z.string().trim().min(10).max(500).parse(req.body.note)));
       if(action==='vendor')return res.json(w.updateVendor(id,v,a.role));
       return res.json(w.decide(id,v,a.role,z.enum(['APPROVED','REJECTED','MORE_EVIDENCE']).parse(req.body.decision)));

@@ -16,8 +16,8 @@ export async function extractEvidence(input:Input):Promise<{evidence:Evidence[];
   let success=0;
   const evidence=await Promise.all(specs.map(async spec=>{
     try{
-      const reply=await ai.models.generateContent({model:process.env.GEMINI_MODEL||'gemini-3.5-flash',contents:[{role:'user',parts:[{text:prompt},spec.part]}],config:{responseMimeType:'application/json',temperature:0,httpOptions:{timeout:25000}}});
-      const raw=JSON.parse(reply.text||'');const e=evidenceSchema.parse({...raw,source:spec.source});
+      const reply=await ai.models.generateContent({model:process.env.GEMINI_MODEL||'gemini-3.5-flash',contents:[{role:'user',parts:[spec.part]}],config:{responseMimeType:'application/json',temperature:0,systemInstruction:prompt,httpOptions:{timeout:25000}}});
+      const raw=JSON.parse(reply.text||'');const e=evidenceSchema.parse({supplierTaxId:null,bank:null,account:null,amount:null,...raw,source:spec.source});
       if(e.quote && spec.text && !spec.text.includes(e.quote)) e.quote=null;
       if(e.account && (!e.quote || !e.quote.replace(/\s/g,'').includes(e.account.replace(/\s/g,'')))) e.uncertain=true;
       // AI products are proposals. The case is opened only after a human explicitly reviews them.

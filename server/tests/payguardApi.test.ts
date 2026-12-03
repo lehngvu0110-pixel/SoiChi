@@ -31,3 +31,12 @@ it('returns explicitly uncertain evidence if Gemini is not configured',async()=>
   expect(await result.json()).toEqual({live:false,evidence:[expect.objectContaining({uncertain:true,account:null})]});
  }finally{if(prior!==undefined)process.env.GEMINI_API_KEY=prior;}
 });
+it('exposes independent reconciliation over the API',async()=>{
+ const s=await (await call('/session',{})).json();
+ const c=await (await call('/cases',{sample:'conflict'},s.maker)).json();
+ const path='/cases/'+c.id+'/resolve';
+ expect((await call(path,{version:1,sourceIndex:0,note:'Đã chọn theo bản gốc.'},s.reviewer)).status).toBe(403);
+ const result=await call(path,{version:1,sourceIndex:0,note:'Đã chọn theo bản gốc.'},s.maker);
+ expect(result.status).toBe(200);
+ expect(await result.json()).toMatchObject({version:2,requiresIndependentCheck:true,resolution:{sourceIndex:0}});
+});

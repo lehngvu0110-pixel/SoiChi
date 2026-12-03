@@ -34,3 +34,5 @@ Build from the PayGuard branch with the existing Dockerfile. Set PAYGUARD_ONLY=1
 - Conflicting sources: select a source and record the reason without removing the other source. The reviewer cannot approve until the maker logs independent verification, even if the selected source matches the directory.
 - Audit detail: material edits record the source and before/after values; account numbers are masked. Formatting-only edits do not cancel a valid decision.
 - Queue: filter by cases that need action or are completed. The same browser tab recovers its workspace after refresh while the demo process and session are alive. Uploaded file previews remain browser-local and are lost on refresh. The demo is not persistent across server restarts.
+
+For Gemini Developer API, PayGuard prefers Gemini 3.8 Flash. Its bounded fallback is Gemini 4 Hydrogen where enabled for the same API project; override via GEMINI_FALLBACK_MODEL. The app does not reuse browser logins, and runtime logs record only provider/model reason codes, not invoice content or API keys.

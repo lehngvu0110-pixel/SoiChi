@@ -8,6 +8,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { DocumentWorkflowPage } from './pages/DocumentWorkflowPage';
 import { DocumentsListPage } from './pages/DocumentsListPage';
 import { AuditLogPage } from './pages/AuditLogPage';
+import { PayGuardPage } from './pages/PayGuardPage';
 import { IntegrationsPage } from './pages/IntegrationsPage';
 import { api } from './services/api';
 
@@ -82,7 +83,7 @@ export const App: React.FC = () => {
   return (
     <LanguageProvider>
       <BrowserRouter>
-        <AppContent />
+        <Routes><Route path="/payguard" element={<PayGuardPage />} /><Route path="*" element={<AppContent />} /></Routes>
       </BrowserRouter>
     </LanguageProvider>
   );

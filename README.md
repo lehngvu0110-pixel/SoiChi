@@ -121,3 +121,6 @@ npm test
 
 ---
 *Built for Google DevFest Cloud Buildathon Hanoi 2026.*
+
+## SoiChi PayGuard — MoMo track
+See [PayGuard handoff and pre-existing assets](docs/PAYGUARD.md). The new review workflow is available at `/payguard`.

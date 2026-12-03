@@ -1,4 +1,5 @@
 import express, { Request, Response, NextFunction } from 'express';
+import { payguardRouter } from './payguard/router.js';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import multer from 'multer';
@@ -200,11 +201,18 @@ function sessionSecurityMiddleware(req: Request, res: Response, next: NextFuncti
 }
 
 // Global Middleware
+app.use((req, res, next) => {
+  if (process.env.PAYGUARD_ONLY !== '1') return next();
+  if ((req.path === '/' || req.path === '/payguard/') && req.method === 'GET') return res.redirect('/payguard');
+  if (req.path === '/payguard' || req.path.startsWith('/assets/') || req.path.startsWith('/api/payguard/')) return next();
+  return res.sendStatus(404);
+});
 app.use(cors({ origin: CLIENT_ORIGIN, credentials: true }));
 app.use(express.json({ limit: '20mb' }));
 app.use('/uploads', express.static(uploadsDir, { dotfiles: 'ignore', index: false }));
 app.use('/fixtures', express.static(fixturesDir, { dotfiles: 'ignore', index: false }));
 app.use(sessionSecurityMiddleware);
+app.use("/api/payguard", payguardRouter());
 
 // Multer upload config
 const storage = multer.diskStorage({

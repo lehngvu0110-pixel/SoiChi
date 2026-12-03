@@ -55,6 +55,7 @@ PowerShell: `$env:PAYGUARD_ONLY='1'; $env:PORT='5000'; node server/dist/index.js
 | `GEMINI_API_KEY` | Khóa Gemini Developer API |
 | `GEMINI_MODEL` | Mô hình chính, mặc định `gemini-3.8-flash` |
 | `GEMINI_FALLBACK_MODEL` | Mô hình dự phòng, mặc định `gemini-4-hydrogen` |
+| `GEMINI_STABLE_MODELS` | Danh sách mô hình ổn định dùng khi hai mô hình trên lỗi, mặc định `gemini-3.6-flash,gemini-3.5-flash-lite` (tối đa 4 mô hình tổng cộng) |
 | `PAYGUARD_ONLY` | `1` để chỉ mở PayGuard, ẩn các route SoiChi cũ |
 
 Không có khóa thì các kịch bản mẫu và nhập tay vẫn chạy; tải chứng từ mới sẽ báo thiếu bằng chứng chứ không trả kết quả AI giả.
@@ -78,7 +79,7 @@ Giới hạn: con số này đo **bộ quy tắc** trên dữ liệu đã cấu 
 
 - **Frontend:** React 18, TypeScript, Vite, Tailwind CSS, Lucide React.
 - **Backend:** Node.js 22, Express, TypeScript, Zod (kiểm tra dữ liệu vào), gọi Gemini qua REST API `generativelanguage.googleapis.com`.
-- **AI:** Google Gemini (đa phương thức: PDF, ảnh, văn bản), có timeout và mô hình dự phòng.
+- **AI:** Google Gemini (đa phương thức: PDF, ảnh, văn bản), có timeout và chuỗi mô hình dự phòng (3.8 Flash, 4 Hydrogen, rồi các bản Flash ổn định).
 - **Hạ tầng:** Docker, Render.
 - **Kiểm thử:** Vitest, Playwright.
 

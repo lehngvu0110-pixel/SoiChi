@@ -50,13 +50,16 @@ export async function extractEvidence(input:Input):Promise<Outcome>{
   if(!key)return {live:false,evidence:specs.map(s=>missing(s.source))};
   const primary=process.env.GEMINI_MODEL?.trim()||'gemini-3.8-flash';
   const backup=process.env.GEMINI_FALLBACK_MODEL?.trim()||'gemini-4-hydrogen';
-  const models=[...new Set([primary,backup])].filter(knownModel);
+  // Stable GA models as a last resort, so one overloaded model (HTTP 503) does not take AI live down.
+  const stable=(process.env.GEMINI_STABLE_MODELS?.trim()||'gemini-3.6-flash,gemini-3.5-flash-lite').split(',').map(m=>m.trim());
+  const models=[...new Set([primary,backup,...stable])].filter(knownModel).slice(0,4);
+  const timeouts=[20000,15000,12000,10000];
   const diagnostics:Diagnostic[]=[];
   const winners=new Set<string>();
   const evidence=await Promise.all(specs.map(async spec=>{
     for(const [i,model] of models.entries()){
       try{
-        const e=await callModel(key,model,spec.part,spec.source,i===0?22000:20000);
+        const e=await callModel(key,model,spec.part,spec.source,timeouts[i]??10000);
         if(e.quote&&spec.text&&!spec.text.includes(e.quote))e.quote=null;
         if(e.account&&(!e.quote||!e.quote.replace(/\s/g,'').includes(e.account.replace(/\s/g,''))))e.uncertain=true;
         winners.add(model);return e;

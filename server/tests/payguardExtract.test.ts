@@ -21,3 +21,13 @@ it('reports masked provider status and skips fallback for an unauthorized key',a
  expect(r.live).toBe(false);expect(r.diagnostics?.[0].reason).toBe('provider_http_403');
  expect(JSON.stringify(r)).not.toContain('a secret');expect(f).toHaveBeenCalledTimes(1);
 });
+it('falls through to a stable GA model when both preferred models return 503',async()=>{
+ vi.stubEnv('GEMINI_API_KEY','test-only');vi.stubEnv('GEMINI_MODEL','gemini-3.8-flash');vi.stubEnv('GEMINI_FALLBACK_MODEL','gemini-4-hydrogen');
+ const f=vi.fn().mockResolvedValueOnce(new Response('{}',{status:503})).mockResolvedValueOnce(new Response('{}',{status:503}))
+  .mockResolvedValueOnce(Response.json({candidates:[{content:{parts:[{text:JSON.stringify({...reply,quote:'Receiving account number: 0012345679'})}]}}]}));
+ vi.stubGlobal('fetch',f);
+ const r=await extractEvidence({file:{mime:'application/pdf',data:'TEST'}});
+ expect(r.live).toBe(true);expect(r.model).toBe('gemini-3.6-flash');
+ expect(r.diagnostics?.map(d=>d.reason)).toEqual(['provider_http_503','provider_http_503']);
+ expect(f).toHaveBeenCalledTimes(3);
+});

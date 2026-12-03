@@ -80,7 +80,7 @@ export const PayGuardPage=()=>{
  <button aria-pressed={queue==='NEEDS'} onClick={()=>setQueue('NEEDS')}>Cần xử lý ({countNeeds})</button>
  <button aria-pressed={queue==='DONE'} onClick={()=>setQueue('DONE')}>Đã xử lý ({countDone})</button></div>
  {cases.length===0&&<p className="pg-hint">Chọn kịch bản mẫu hoặc mở hồ sơ mới.</p>}
- {filtered.map(x=><button className={'pg-queue '+(selected===x.id?'pg-selected':'')} key={x.id} onClick={()=>{setSelected(x.id);setFields(null);setEditing(false);setNote('');setResolutionNote('');setSourceIndex(0);}}><span>{x.evidence[0]?.invoiceNumber||x.evidence[0]?.source} <small>v{x.version}</small></span><strong>{labels[x.finding.status]}</strong></button>)}
+ {filtered.map(x=><button className={'pg-queue '+(selected===x.id?'pg-selected':'')} key={x.id} onClick={()=>{setSelected(x.id);setFields(null);setEditing(false);setNote('');setResolutionNote('');setSourceIndex(0);}}><span>{x.evidence[0]?.invoiceNumber||x.evidence[0]?.source} <small>v{x.version}</small></span><strong>{x.requiresIndependentCheck&&!x.verification&&['PENDING','MORE_EVIDENCE'].includes(x.decision)?'Cần xác minh độc lập':labels[x.finding.status]}</strong></button>)}
  {tokens&&<button className="pg-reset" disabled={busy} onClick={()=>run(async()=>{await session(true);setFile(null);setMessage('');})}>Bắt đầu phiên mới</button>}</section></aside>
  <main>
  {fields&&<section className="pg-panel"><h2><FileCheck2 size={19}/> {editing?'Sửa bằng chứng':'Xác nhận dữ liệu trích xuất'}</h2>

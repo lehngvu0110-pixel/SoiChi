@@ -35,6 +35,7 @@ try{
  await result.getByLabel('Lý do chọn nguồn').fill('Giữ email trong hồ sơ, đối chiếu hóa đơn gốc.');
  await result.getByRole('button',{name:'Ghi nhận nguồn đối chiếu',exact:true}).click();
  await result.getByText('Cần xác minh độc lập',{exact:true}).waitFor();await pause();
+ await page.locator('.pg-queue.pg-selected').getByText('Cần xác minh độc lập',{exact:true}).waitFor();
  await result.getByText('Hai nguồn gốc vẫn được lưu trong hồ sơ.',{exact:false}).waitFor();
  await result.getByRole('button',{name:'Người duyệt',exact:true}).click();
  await result.getByRole('button',{name:'Duyệt nội bộ'}).click();
